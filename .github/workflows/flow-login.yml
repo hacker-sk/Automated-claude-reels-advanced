@@ -55,7 +55,6 @@ jobs:
           FLOW_GOOGLE_EMAIL: ${{ secrets.FLOW_GOOGLE_EMAIL }}
           FLOW_GOOGLE_PASSWORD: ${{ secrets.FLOW_GOOGLE_PASSWORD }}
           FLOW_GOOGLE_TOTP_SECRET: ${{ secrets.FLOW_GOOGLE_TOTP_SECRET }}
-          FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
           LOGIN_WAIT_SEC: "270"
         run: xvfb-run -a --server-args="-screen 0 1440x900x24" node login_flow.js
       - name: Save new Flow session
