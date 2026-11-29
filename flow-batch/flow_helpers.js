@@ -54,6 +54,14 @@ async function composerChip(pg) {
     if (/crop_|\bx\s*\d\b/i.test(t)) return b.nth(i);
   }
   if (n > 0) return b.last();
+  // Same search by visible text, not by accessible name: also finds the chip when Flow gives it another aria-label.
+  const f = pg.locator('button,[role="button"]').filter({ hasText: /nano banana|imagen|veo|omni/i });
+  const fn = await f.count().catch(() => 0);
+  for (let i = fn - 1; i >= 0; i--) {
+    const t = await f.nth(i).innerText().catch(() => "");
+    if (/crop_|\bx\s*\d\b/i.test(t)) return f.nth(i);
+  }
+  if (fn > 0) return f.last();
   const t = pg.getByText(/nano banana|imagen|veo/i);
   if ((await t.count().catch(() => 0)) > 0) return t.last();
   return null;
@@ -88,6 +96,29 @@ async function closePopover(pg) {
   return !(await popoverOpen(pg));
 }
 
+// The composer chip was not found: write what the page looks like (screenshot + visible buttons + open dialogs) so the cause can be seen.
+// At most 4 times per run. Never throws.
+let CHIP_DUMPS = 0;
+async function dumpChipMissing(pg, debugDir, tag) {
+  if (CHIP_DUMPS >= 4) return;
+  CHIP_DUMPS += 1;
+  try {
+    const base = path.join(debugDir, "chip-missing-" + CHIP_DUMPS + tag);
+    await pg.screenshot({ path: base + ".png" }).catch(() => {});
+    const info = await pg.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const lab = (e) => ((e.getAttribute("aria-label") || "") + " | " + (e.textContent || "")).replace(/\s+/g, " ").trim().slice(0, 80);
+      return {
+        url: location.href,
+        title: document.title,
+        dialogs: [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]')].filter(vis).map((d) => (d.innerText || "").replace(/\s+/g, " ").trim().slice(0, 400)),
+        buttons: [...document.querySelectorAll('button,[role="button"]')].filter(vis).map(lab).slice(0, 80)
+      };
+    }).catch(() => ({}));
+    fs.writeFileSync(base + ".json", JSON.stringify(info, null, 2));
+  } catch (e) {}
+}
+
 // Sets Agent off, model, aspect ratio and image count, then CHECKS the composer chip. Never throws.
 // want = { agent, model, aspect, count }. Result.verdict: "ok" | "wrong" (chip shows other values) | "unknown" (chip unreadable).
 // Settings are only "verified" when a readable chip shows the wanted model, ratio and count; anything unreadable is "unknown".
@@ -104,7 +135,25 @@ async function applyFlowSettings(pg, want, debugDir) {
 
     await closePopover(pg);
     res.chipBefore = await chipText(pg);
-    if (!res.chipBefore) { note("composer settings chip not found (is the Flow project open?)"); return res; }
+    if (!res.chipBefore) {
+      // A pop-up that covers the page hides the chip from the page's accessibility tree. Record the page, click such pop-ups away, look again.
+      note("composer settings chip not found - checking for a pop-up that covers the page");
+      await dumpChipMissing(pg, debugDir, "a");
+      let clicks = 0;
+      try {
+        const pr = require("./project_rotation");
+        clicks += await pr.dismissWelcome(pg, null);
+        clicks += await pr.dismissDialogs(pg, null);
+      } catch (e) {}
+      if (clicks) note(clicks + " pop-up click(s) made");
+      await pg.waitForTimeout(2000);
+      res.chipBefore = await chipText(pg);
+      if (!res.chipBefore) {
+        await dumpChipMissing(pg, debugDir, "b");
+        note("composer settings chip not found (is the Flow project open?) - see chip-missing-*.png/json in the debug folder");
+        return res;
+      }
+    }
     note("chip before: " + res.chipBefore);
 
     if (want.agent === "off") {
