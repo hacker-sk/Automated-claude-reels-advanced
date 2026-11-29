@@ -176,4 +176,93 @@ async function applyFlowSettings(pg, want, debugDir) {
   return res;
 }
 
-module.exports = { applyFlowSettings, resolveAspect, matchesAspect, ASPECTS };
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Thinking level + credits. The same settings popover also holds "Thinking level  Low | Medium | High" and the line
+// "Generating will use N credits". Used by the warm-up (random thinking level, credit check) and to put the level back afterwards.
+// ---------------------------------------------------------------------------------------------------------------------------------
+const THINK_LEVELS = ["Low", "Medium", "High"];
+
+async function openPopover(pg) {
+  if (await popoverOpen(pg)) return true;
+  const c = await composerChip(pg);
+  if (!c) return false;
+  await c.click({ timeout: 3000 }).catch(() => {});
+  await pg.waitForTimeout(900);
+  return popoverOpen(pg);
+}
+
+// Reads the open popover: { supported, selected, credits }. supported = the three Low/Medium/High buttons exist (not every model has
+// a thinking level). selected = the highlighted one (aria state first, else the one button whose background differs), or null when unreadable.
+// credits = the number in "Generating will use N credits", or null when that line is not there.
+async function readPopoverExtras(pg) {
+  return pg.evaluate((levels) => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const txt = (e) => (e.textContent || "").replace(/\s+/g, " ").trim();
+    const btns = [...document.querySelectorAll('button,[role="button"],[role="radio"],[role="tab"],[role="option"]')].filter(vis);
+    const found = levels.map((n) => ({ n, el: btns.find((e) => txt(e).toLowerCase() === n.toLowerCase()) })).filter((i) => i.el);
+    let selected = null;
+    if (found.length === levels.length) {
+      const on = (e) => ["aria-pressed", "aria-checked", "aria-selected"].some((a) => e.getAttribute(a) === "true") || /^(on|checked|active|selected)$/i.test(e.getAttribute("data-state") || "");
+      const byAttr = found.filter((i) => on(i.el));
+      if (byAttr.length === 1) selected = byAttr[0].n;
+      else {
+        const bg = (e) => {
+          for (let n = e, k = 0; n && k < 3; n = n.parentElement, k++) {
+            const c = getComputedStyle(n).backgroundColor;
+            if (c && c !== "transparent" && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)/.test(c)) return c;
+          }
+          return "none";
+        };
+        const bgs = found.map((i) => bg(i.el));
+        const uniq = bgs.filter((c, i) => bgs.indexOf(c) === i);
+        if (uniq.length === 2) {
+          const lone = uniq.find((c) => bgs.filter((x) => x === c).length === 1);
+          if (lone) selected = found[bgs.indexOf(lone)].n;
+        }
+      }
+    }
+    const m = /generating will use\s+(\d+)\s+credits?/i.exec(document.body.innerText || "");
+    return { supported: found.length === levels.length, selected, credits: m ? parseInt(m[1], 10) : null };
+  }, THINK_LEVELS).catch(() => ({ supported: false, selected: null, credits: null }));
+}
+
+// Opens the popover, reads it, closes it. Never throws. Returns { opened, supported, selected, credits }.
+async function readPopoverState(pg) {
+  const out = { opened: false, supported: false, selected: null, credits: null };
+  try {
+    out.opened = await openPopover(pg);
+    if (out.opened) Object.assign(out, await readPopoverExtras(pg));
+  } catch (e) {}
+  await closePopover(pg).catch(() => {});
+  return out;
+}
+
+// Sets the thinking level (Low / Medium / High) and reports the credits line. Never throws.
+// Result: { level, supported, selected, credits, ok }. ok = the level is set, or the model has no thinking level, or the highlight
+// could not be read (then the click was still made).
+async function setThinkingLevel(pg, level) {
+  const out = { level, supported: false, selected: null, credits: null, ok: false };
+  try {
+    if (!(await openPopover(pg))) return out;
+    let ex = await readPopoverExtras(pg);
+    out.supported = ex.supported;
+    if (ex.supported && level && ex.selected !== level) {
+      const layer = pg.locator(LAYER_SEL);
+      const scope = (await layer.count().catch(() => 0)) > 0 ? layer.last() : pg;
+      const re = new RegExp("^\\s*" + esc(level) + "\\s*$", "i");
+      const r = (await tryClick(scope, re)) || (await tryClick(pg, re));
+      console.log("Settings: thinking level " + level + " click: " + r);
+      await pg.waitForTimeout(700);
+      ex = await readPopoverExtras(pg);
+    }
+    out.selected = ex.selected;
+    out.credits = ex.credits;
+    out.ok = !ex.supported || !level || ex.selected === level || ex.selected === null;
+  } catch (e) {
+    console.log("Settings: thinking level error: " + String(e && e.message).slice(0, 160));
+  }
+  await closePopover(pg).catch(() => {});
+  return out;
+}
+
+module.exports = { applyFlowSettings, resolveAspect, matchesAspect, ASPECTS, THINK_LEVELS, setThinkingLevel, readPopoverState };
