@@ -12,20 +12,18 @@
 // prompt as GENERATING..., its prompt box and START GENERATION stay greyed out), the panel's STOP button is clicked, the extension page is
 // closed and opened fresh ONCE and the batch is submitted again, the same thing the block retries of run_flow.js already do.
 //
-// "Unusual activity" = Flow blocks the session. Retrying inside the SAME browser (wait, reload, submit again) kept ending with the same
-// block. What worked was the "Flow images, pass 2" workflow step: a brand-new `node run_long.js`, i.e. a new browser with a deleted
-// profile, fresh cookies load, fresh extension queue, fresh warm-up, and only the still-missing scenes. So EVERY block retry now does
-// exactly that: when a session ends blocked (debug/blocked-final.flag), this script waits (LONG_BLOCK_WAITS_S), starts a FRESH session
-// (new browser process, `profile` folder deleted, same as runChunk always does) and generates only what is still missing. Up to
-// LONG_BLOCK_SESSIONS fresh sessions (default 5). The in-session retries of run_flow.js are switched off for this (FLOW_BLOCK_RETRIES=0)
-// so a blocked session ends at once and keeps the images it made. LONG_BLOCK_SESSIONS=0 = the old behaviour (in-session retries, stop).
-// The cursor position is kept between these sessions (FLOW_CURSOR_FILE, see human.js), so each new session starts the mouse where the
-// last one left it.
+// "Unusual activity" = Flow blocks the session. How a block is retried (back to the original way):
+//  - INSIDE the session: run_flow.js waits, reloads the Flow project in the same session and submits the missing prompts again, up to
+//    LONG_INSESSION_RETRIES times (default 5, the most run_flow.js allows).
+//  - The ONLY new session is the "Flow images, pass 2" workflow step: a brand-new `node run_long.js` (new browser, deleted profile, fresh
+//    cookies load, fresh extension queue, fresh warm-up, only the still-missing scenes). So this script does NOT start fresh sessions by
+//    itself by default (LONG_FRESH_CAP default 0). Set LONG_FRESH_CAP=N (and LONG_BLOCK_SESSIONS=N) to allow up to N fresh sessions inside one
+//    run again; waits before them: LONG_BLOCK_WAITS_S. The cursor position is kept between such sessions (FLOW_CURSOR_FILE, see human.js).
 // A block can also show up EARLY: the very first (warm-up) image hits the notice, run_flow.js then never gets its Start button enabled and
-// ends with "Start button stayed disabled" without writing blocked-final.flag. That case is now recognised too (debug/cooldown/cooldown.json
-// says blocked, or the Start-button error appeared, and the session made no image) and handled exactly like a block: wait, fresh session.
-// Stops when Flow is STILL blocked after all fresh sessions, on an auth/settings error, when a normal round makes no progress,
-// or when the time budget is used up.
+// ends with "Start button stayed disabled" without writing blocked-final.flag. That case is recognised too (debug/cooldown/cooldown.json
+// says blocked, or the Start-button error appeared, and the session made no image) and counts as a block: the run ends there, so the
+// pass 2 step (a new session) takes over.
+// Stops when Flow is still blocked, on an auth/settings error, when a normal round makes no progress, or when the time budget is used up.
 // `--check` only lists what is missing. Exit code 0 = every image exists, 1 = some are missing.
 const fs = require("fs");
 const os = require("os");
@@ -40,10 +38,16 @@ const CHUNK_FILE = "prompts/long_chunk.json";
 const ROUNDS = Math.max(1, parseInt(process.env.LONG_ROUNDS || "3", 10) || 3);
 const BUDGET_MS = (parseFloat(process.env.LONG_BUDGET_MIN || "140") || 140) * 60000;
 const FATAL_RE = /AUTH FAILED|SETTINGS MISMATCH|SETTINGS UNVERIFIED|secret is missing|Invalid model|Unknown aspect/i;
-// Fresh-session block retries (see the header). Waits (seconds) before fresh session 1..5; the last value repeats if more are asked for.
-// Default waits are longer than before (2, 5, 10, 15, 20 min): two fresh sessions started only 3 minutes apart were both blocked again at
-// their first image. Override with LONG_BLOCK_WAITS_S (comma separated seconds).
-const FRESH_MAX = (() => { const n = parseInt(process.env.LONG_BLOCK_SESSIONS || "5", 10); return Number.isNaN(n) ? 5 : Math.max(0, Math.min(n, 10)); })();
+// Block retries inside one session (run_flow.js reads this as FLOW_BLOCK_RETRIES, it never goes above 5).
+const INSESSION = (() => { const n = parseInt(process.env.LONG_INSESSION_RETRIES || "5", 10); return Number.isNaN(n) ? 5 : Math.max(0, Math.min(n, 5)); })();
+// Fresh sessions inside one run: capped by LONG_FRESH_CAP (default 0 = none, the pass 2 workflow step is the new session).
+const FRESH_CAP = (() => { const n = parseInt(process.env.LONG_FRESH_CAP || "0", 10); return Number.isNaN(n) ? 0 : Math.max(0, Math.min(n, 10)); })();
+const FRESH_MAX = (() => {
+  const n = parseInt(process.env.LONG_BLOCK_SESSIONS || "0", 10);
+  const wanted = Number.isNaN(n) ? 0 : Math.max(0, Math.min(n, 10));
+  return Math.min(wanted, FRESH_CAP);
+})();
+// Waits (seconds) before fresh session 1..5; the last value repeats if more are asked for. Override with LONG_BLOCK_WAITS_S (comma separated seconds).
 const FRESH_WAITS_S = (() => {
   const a = String(process.env.LONG_BLOCK_WAITS_S || "120,300,600,900,1200").split(",").map((x) => parseFloat(x)).filter((x) => x >= 0);
   return a.length ? a : [120, 300, 600, 900, 1200];
@@ -104,9 +108,8 @@ function runChunk(round, ci, list) {
   rm(path.join(os.homedir(), "Downloads"));
   fs.writeFileSync(path.join(ROOT, CHUNK_FILE), JSON.stringify(list.map((p) => all[p - 1])));
   const waitMin = Math.max(10, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000));
-  console.log("== round " + round + " session " + ci + ": " + list.length + " prompt(s), wait up to " + waitMin + " min (" + (FRESH_MAX > 0 ? "a block ends the session at once, a fresh session follows" : "block retries inside the session: up to 5") + ")");
-  const childEnv = { PROMPTS_FILE: CHUNK_FILE, FLOW_COUNT: "1", FLOW_MAX_WAIT_MIN: String(waitMin), FLOW_STEP_LIMIT_MIN: String(waitMin + 12), FLOW_CURSOR_FILE: CURSOR_FILE };
-  if (FRESH_MAX > 0) childEnv.FLOW_BLOCK_RETRIES = "0"; // no in-session retries: the next retry is a fresh session
+  console.log("== round " + round + " session " + ci + ": " + list.length + " prompt(s), wait up to " + waitMin + " min (block retries inside the session: up to " + INSESSION + ")");
+  const childEnv = { PROMPTS_FILE: CHUNK_FILE, FLOW_COUNT: "1", FLOW_MAX_WAIT_MIN: String(waitMin), FLOW_STEP_LIMIT_MIN: String(waitMin + 12), FLOW_CURSOR_FILE: CURSOR_FILE, FLOW_BLOCK_RETRIES: String(INSESSION) };
   const r = cp.spawnSync("node", [FLOW_SCRIPT], {
     cwd: ROOT, timeout: (waitMin + 20) * 60000, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 1 << 28,
     stdio: ["ignore", "inherit", "pipe"],
@@ -120,8 +123,8 @@ function runChunk(round, ci, list) {
   // Only a block that is still there when the session ends counts (debug/blocked.png also exists when a retry got past the block).
   blocked = fs.existsSync(path.join(ROOT, "debug", "blocked-final.flag"));
   // The early block: the warm-up image already hit the "unusual activity" notice (debug/cooldown/cooldown.json -> blocked) and/or the
-  // extension's Start button never enabled. run_flow.js then ends with an error and writes NO blocked-final.flag, so it used to look like
-  // "no progress" and the run stopped after a few minutes. Judged after the images are collected (a session that made images is not blocked).
+  // extension's Start button never enabled. run_flow.js then ends with an error and writes NO blocked-final.flag.
+  // Judged after the images are collected (a session that made images is not blocked).
   let warmBlocked = false;
   try { warmBlocked = JSON.parse(fs.readFileSync(path.join(ROOT, "debug", "cooldown", "cooldown.json"), "utf8")).blocked === true; } catch (e) {}
   const startDisabled = /Start button stayed disabled/i.test(err);
@@ -141,7 +144,7 @@ function runChunk(round, ci, list) {
   }
   if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {
     blocked = true;
-    console.log("::warning::Flow is blocking this session (" + (warmBlocked ? "the warm-up image hit the 'unusual activity' notice" : "the Start button never enabled") + ") and no image was made - handled as a block: wait, then a fresh session");
+    console.log("::warning::Flow is blocking this session (" + (warmBlocked ? "the warm-up image hit the 'unusual activity' notice" : "the Start button never enabled") + ") and no image was made - handled as a block");
   }
   console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));
   try {
@@ -152,13 +155,13 @@ function runChunk(round, ci, list) {
 }
 
 let rounds = 0;    // normal rounds (limit LONG_ROUNDS)
-let freshRuns = 0; // fresh sessions started because the last session was blocked (limit LONG_BLOCK_SESSIONS)
+let freshRuns = 0; // fresh sessions started because the last session was blocked (limit FRESH_MAX, default 0)
 let passNo = 0;    // numbering for logs and debug folders
 while (!fatal && !outOfTime) {
   const miss = missing();
   if (!miss.length) break;
   if (blocked) {
-    if (freshRuns >= FRESH_MAX) break; // still blocked after every fresh session
+    if (freshRuns >= FRESH_MAX) break; // still blocked: the pass 2 workflow step (a new run of this script) is the next try
     const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];
     const left = BUDGET_MS - (Date.now() - started);
     if (left < (w + 15 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for another fresh session (" + Math.max(0, Math.round(left / 60000)) + " min left)"); break; }
@@ -180,7 +183,7 @@ while (!fatal && !outOfTime) {
     runChunk(passNo, ci, miss.slice(i, i + CHUNK));
     if (blocked || fatal) break;
   }
-  // A blocked session that made no image is handled by the fresh-session retries above; only a normal round without progress stops here.
+  // A blocked session ends the run (the pass 2 step, or a fresh session when allowed, is the next try); only a normal round without progress stops here.
   if (!blocked && !fatal && !outOfTime && N - missing().length === before) { console.log("no progress in round " + passNo + ", stopping"); break; }
 }
-finish(blocked ? "Flow blocked (unusual activity), still blocked after " + freshRuns + " fresh session(s)" : fatal ? "Flow setup problem" : outOfTime ? "time budget used up" : "");
+finish(blocked ? "Flow blocked (unusual activity), still blocked after " + INSESSION + " in-session retries" + (freshRuns ? " and " + freshRuns + " fresh session(s)" : "") : fatal ? "Flow setup problem" : outOfTime ? "time budget used up" : "");
