@@ -6,8 +6,9 @@
 //   login:    the saved session (session/cookies.json, made by Flow Login Refresh and refreshed by every run)       (run_flow.js)
 //   project:  saved project (project.json)  ->  a NEW project created by this file                                   (this file)
 //   A new project is created automatically when no project opens (no saved project, or it is dead/deleted) and the Flow start
-//   page shows the "New project" button (= the saved login works). Flow's first-visit consent pop-up ("Experience and shape AI tools
-//   for creativity", accepted with the boxes left empty) and its changelog pop-ups ("Get started") are clicked away first.
+//   page shows the "New project" button (= the saved login works). Flow's first-visit consent pop-ups (step 1 "Experience and shape AI
+//   tools for creativity" accepted with the boxes left empty, step 2 "Review our privacy policy" whose Continue button stays grey until
+//   the text is scrolled to the end) and its changelog pop-ups ("Get started") are clicked away first.
 //
 // Rotation: every 4-5 Flow runs a brand-new Flow PROJECT is created (with human mouse moves, like the fresh Library step) and used for
 // the next runs.
@@ -101,18 +102,21 @@ function findNewProject(page) {
   });
 }
 
-// Flow's FIRST-VISIT consent pop-up ("Experience and shape AI tools for creativity" with the two empty boxes "Opt in to marketing emails" /
-// "Opt in to user research" and the buttons "Sign out" / "Next"). It covers the whole page, so every click behind it (New project, the
-// sidebar) lands on the pop-up instead. It is accepted the way a person who wants neither would: the boxes are left EMPTY and only
-// "Next" (or a later "Continue / Done / Get started" step) is pressed. "Sign out", "Cancel" and "Close" are never clicked.
-// Never throws, at most 6 clicks. Returns the number of clicks.
+// Flow's FIRST-VISIT consent pop-ups. They cover the whole page, so every click behind them (New project, the sidebar) lands on the
+// pop-up instead. There are TWO steps:
+//   step 1  "Experience and shape AI tools for creativity": the boxes "Opt in to marketing emails" / "Opt in to user research" are left
+//           EMPTY, only "Next" is pressed ("Sign out" is never clicked).
+//   step 2  "Review our privacy policy" (heading "Your data and Google Flow"): its "Continue" button stays grey/disabled until the policy
+//           text is scrolled to the very end. The scrollable text is scrolled down (script + mouse wheel) and then "Continue" is pressed.
+// Later "Done / Get started" steps are pressed the same way. "Sign out", "Previous", "Cancel" and "Close" are never clicked.
+// Never throws, at most 12 rounds. Returns the number of clicks.
 async function dismissWelcome(page, h) {
   let n = 0;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 12; i++) {
     const t = await page.evaluate(() => {
       const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
       const leaf = [...document.querySelectorAll("*")].find((e) => !e.children.length && vis(e) &&
-        /opt in to marketing emails|opt in to user research|experience and shape ai tools/i.test(e.textContent || ""));
+        /opt in to marketing emails|opt in to user research|experience and shape ai tools|review our privacy policy|your data and google flow/i.test(e.textContent || ""));
       if (!leaf) return null;
       let box = leaf;
       let btns = [];
@@ -123,12 +127,28 @@ async function dismissWelcome(page, h) {
         if (btns.length) break;
       }
       const b = btns.find((e) => !e.disabled && e.getAttribute("aria-disabled") !== "true");
-      if (!b) return { none: true };
+      if (!b) {
+        // Continue is grey: scroll every scrollable part of the pop-up to its end (the privacy text has to be read to the bottom)
+        const root = leaf.closest('[role="dialog"],[role="alertdialog"],dialog') || box;
+        const list = [root, ...root.querySelectorAll("*")];
+        for (const e of list) {
+          if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight;
+        }
+        const r = root.getBoundingClientRect();
+        return { none: true, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+      }
       const r = b.getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, text: label(b).slice(0, 30) };
     }).catch(() => null);
     if (!t) break;
-    if (t.none) { await page.waitForTimeout(1200).catch(() => {}); continue; }
+    if (t.none) {
+      try {
+        await page.mouse.move(t.cx, t.cy);
+        for (let k = 0; k < 4; k++) { await page.mouse.wheel(0, 700); await page.waitForTimeout(250); }
+      } catch (e) {}
+      await page.waitForTimeout(1200).catch(() => {});
+      continue;
+    }
     try {
       if (h && h.moveTo) await h.moveTo(page, t.x + (h.rand ? h.rand(-3, 3) : 0), t.y + (h.rand ? h.rand(-2, 2) : 0), { size: Math.min(t.w, t.h) });
       await page.mouse.click(t.x, t.y);
@@ -189,7 +209,7 @@ async function createProject(page, h, backUrl) {
     await h.pause(2500, 6000);
     await fr.goto(homeUrl(), { waitUntil: "domcontentloaded" });
     await h.pause(6000, 10000);
-    await dismissWelcome(page, h); // the first-visit consent pop-up covers the whole start page and swallows the New project click
+    await dismissWelcome(page, h); // the first-visit consent pop-ups cover the whole start page and swallow the New project click
     await h.wander(page);
     let btn = null;
     for (let i = 0; i < 12 && !btn; i++) {
@@ -279,7 +299,7 @@ async function recover(page, h) {
 // Returns true once the step is handled (also when nothing had to be done or when it failed).
 async function maybeRotate(page, h) {
   if (handled || process.env.FLOW_PROJECT_ROTATION === "off") return true;
-  await dismissWelcome(page, h).catch(() => 0); // first-visit consent pop-up, if Flow shows it on this page
+  await dismissWelcome(page, h).catch(() => 0); // first-visit consent pop-ups, if Flow shows them on this page
   if (!(await sidebarVisible(page, 25000))) {
     console.log("Project rotation: sidebar not visible - looking for a working project");
     let ok = false;
