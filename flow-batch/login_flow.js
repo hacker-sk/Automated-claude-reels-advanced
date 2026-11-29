@@ -6,6 +6,8 @@
 // After approval it clicks through Google's optional extra screens (recovery info, passkey offer,
 // terms, etc.) by pressing Skip / Not now / Cancel / Accept, scrolling to the button and ticking
 // any "I agree" checkbox first when needed.
+// The sign-in page is opened through several start URLs in turn: Google answers the old ServiceLogin link with a
+// "400 ... malformed" page at times, so a 400 page (or a missing email box) moves on to the next start URL.
 const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
@@ -21,6 +23,17 @@ const SESS_FILE = path.join(SESS_DIR, "cookies.json");
 const DEBUG_DIR = path.resolve(__dirname, "debug-login");
 fs.mkdirSync(SESS_DIR, { recursive: true });
 fs.mkdirSync(DEBUG_DIR, { recursive: true });
+
+// Start URLs for the Google sign-in page, tried in this order. After a successful sign-in the script leaves
+// accounts.google.com and then opens Flow itself, so the "continue" address of the first ones is just the account page.
+const ACCOUNT_URL = "https://myaccount.google.com/";
+const START_URLS = [
+  "https://accounts.google.com/v3/signin/identifier?hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin&continue=" + encodeURIComponent(ACCOUNT_URL),
+  "https://accounts.google.com/signin/v2/identifier?hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin&continue=" + encodeURIComponent(ACCOUNT_URL),
+  "https://accounts.google.com/?hl=en",
+  "https://accounts.google.com/ServiceLogin?hl=en&continue=" + encodeURIComponent(ACCOUNT_URL),
+  "https://accounts.google.com/ServiceLogin?hl=en&continue=" + encodeURIComponent(FLOW_URL),
+];
 
 function base32Decode(s) {
   const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -179,14 +192,38 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
 
   let exitCode = 0;
   try {
-    log("Opening Google sign-in");
-    await page.goto("https://accounts.google.com/ServiceLogin?hl=en&continue=" + encodeURIComponent(FLOW_URL), { waitUntil: "domcontentloaded" });
     // Google's email box is not always type="email" (the new sign-in page uses a plain text box), so match it several ways.
     const emailBox = page
       .locator('input#identifierId, input[name="identifier"], input[type="email"], input[autocomplete="username"]')
       .or(page.getByRole("textbox", { name: /email or phone/i }))
       .first();
-    await emailBox.waitFor({ state: "visible", timeout: 45000 });
+
+    // Open the sign-in page. A 400 "malformed request" page, or no email box, moves on to the next start URL.
+    let opened = false;
+    for (let i = 0; i < START_URLS.length && !opened; i++) {
+      const startUrl = START_URLS[i];
+      log("Opening Google sign-in (start URL " + (i + 1) + " of " + START_URLS.length + ": " + new URL(startUrl).pathname + ")");
+      await context.clearCookies().catch(() => {});
+      try {
+        await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 40000 });
+      } catch (e) {
+        log("Start URL " + (i + 1) + " did not load: " + String(e.message || e).split("\n")[0]);
+      }
+      try {
+        await emailBox.waitFor({ state: "visible", timeout: 20000 });
+        opened = true;
+        break;
+      } catch (_) {
+        const txt = await page.locator("body").innerText().catch(() => "");
+        const is400 = /\b400\b|malformed|that.s an error/i.test(txt);
+        log("Start URL " + (i + 1) + ": no email box" + (is400 ? " - Google answered with a 400 error page" : "") + " (page: " + pathOf() + ")");
+        await shot("start-url-" + (i + 1) + "-failed");
+      }
+    }
+    if (!opened) {
+      throw new Error("Google sign-in page never showed the email box (tried " + START_URLS.length + " start URLs; last page: " + pathOf() + ")");
+    }
+
     await emailBox.click().catch(() => {});
     await emailBox.fill(EMAIL);
     await pressNext();
