@@ -2,21 +2,21 @@
 // both live in flow-batch/session/project.json, the folder every one of those workflows already restores and saves (cache prefix
 // flow-session-) together with the saved cookies. Flow Login Refresh restores that folder first, so it keeps project.json too.
 //
-// Order of everything (the repository secret/variable are FALLBACKS only, none of them has to exist):
-//   cookies:  saved session (session/cookies.json)  ->  FLOW_COOKIES_B64 secret                      (run_flow.js)
-//   project:  saved project (project.json)          ->  FLOW_PROJECT_URL variable  ->  a NEW project   (this file)
-//   A new project is created automatically when no project opens (no saved project, no variable, or both are dead/deleted) and the
-//   Flow start page shows the "New project" button (= the cookies are valid). Flow's changelog pop-ups ("Get started") are clicked away.
+// Order of everything (NO secret and NO variable is used any more):
+//   login:    the saved session (session/cookies.json, made by Flow Login Refresh and refreshed by every run)       (run_flow.js)
+//   project:  saved project (project.json)  ->  a NEW project created by this file                                   (this file)
+//   A new project is created automatically when no project opens (no saved project, or it is dead/deleted) and the Flow start
+//   page shows the "New project" button (= the saved login works). Flow's first-visit consent pop-up ("Experience and shape AI tools
+//   for creativity", accepted with the boxes left empty) and its changelog pop-ups ("Get started") are clicked away first.
 //
 // Rotation: every 4-5 Flow runs a brand-new Flow PROJECT is created (with human mouse moves, like the fresh Library step) and used for
 // the next runs.
 //   - A run is counted ONCE per GitHub run id (pass 1 / pass 2 / fresh sessions of the same workflow run do not count again).
-//   - state: { base, url, runs, limit, lastRun }. url = the saved project in use (null = the FLOW_PROJECT_URL project), runs = runs already
-//     made in that project (this one included), limit = 4 or 5, picked at random for every project (FLOW_PROJECT_EVERY="4-5" changes the
-//     range, "6" = always 6). base is only informational now: changing the variable no longer resets a saved project.
+//   - state: { base, url, runs, limit, lastRun }. url = the saved project in use, runs = runs already made in that project (this one
+//     included), limit = 4 or 5, picked at random for every project (FLOW_PROJECT_EVERY="4-5" changes the range, "6" = always 6).
 //   - When runs >= limit at the start of a run: open the Flow start page, click "New project" with human mouse moves, wait for the new
 //     /project/<id> address, save it. If that fails, the old project stays in use and the next run tries again.
-//   - Later page.goto(FLOW_URL) calls of run_flow.js (reloads) are redirected to the project in use.
+//   - Later page.goto(...) calls of run_flow.js (reloads) are redirected to the project in use.
 //   - Never throws into the run: a failure only prints a warning. FLOW_PROJECT_ROTATION=off switches it off.
 // Called from fresh_library.js right after the Flow page loaded. Screenshots: debug/new-project-home.png, debug/new-project-created.png.
 const fs = require("fs");
@@ -70,13 +70,12 @@ function forgetSaved() {
   if (s && s.url) { s.url = null; writeState(s); }
 }
 
-// A goto of the FLOW_PROJECT_URL address (or of the Flow start page) goes to the project in use instead.
+// A goto of the Flow start page (or of any Flow address without a project) goes to the project in use instead.
 function redirect(url) {
   if (!active.url) return url;
   const u = String(url || "");
   if (!/labs\.google|flow\.google/.test(u)) return url;
-  // the FLOW_PROJECT_URL address, or the plain Flow start page (no variable set): both go to the project in use
-  if (!pid(u) || (active.base && pid(u) === pid(active.base))) return active.url;
+  if (!pid(u)) return active.url;
   return url;
 }
 function installRedirect(page) {
@@ -100,6 +99,45 @@ function findNewProject(page) {
     }
     return best;
   });
+}
+
+// Flow's FIRST-VISIT consent pop-up ("Experience and shape AI tools for creativity" with the two empty boxes "Opt in to marketing emails" /
+// "Opt in to user research" and the buttons "Sign out" / "Next"). It covers the whole page, so every click behind it (New project, the
+// sidebar) lands on the pop-up instead. It is accepted the way a person who wants neither would: the boxes are left EMPTY and only
+// "Next" (or a later "Continue / Done / Get started" step) is pressed. "Sign out", "Cancel" and "Close" are never clicked.
+// Never throws, at most 6 clicks. Returns the number of clicks.
+async function dismissWelcome(page, h) {
+  let n = 0;
+  for (let i = 0; i < 6; i++) {
+    const t = await page.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const leaf = [...document.querySelectorAll("*")].find((e) => !e.children.length && vis(e) &&
+        /opt in to marketing emails|opt in to user research|experience and shape ai tools/i.test(e.textContent || ""));
+      if (!leaf) return null;
+      let box = leaf;
+      let btns = [];
+      const label = (e) => ((e.getAttribute("aria-label") || "") + " " + (e.textContent || "")).replace(/\s+/g, " ").trim();
+      for (let k = 0; k < 10 && box.parentElement; k++) {
+        box = box.parentElement;
+        btns = [...box.querySelectorAll('button,[role="button"]')].filter(vis).filter((e) => /^(next|continue|accept|agree|i agree|done|got it|get started|save)$/i.test(label(e)));
+        if (btns.length) break;
+      }
+      const b = btns.find((e) => !e.disabled && e.getAttribute("aria-disabled") !== "true");
+      if (!b) return { none: true };
+      const r = b.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, text: label(b).slice(0, 30) };
+    }).catch(() => null);
+    if (!t) break;
+    if (t.none) { await page.waitForTimeout(1200).catch(() => {}); continue; }
+    try {
+      if (h && h.moveTo) await h.moveTo(page, t.x + (h.rand ? h.rand(-3, 3) : 0), t.y + (h.rand ? h.rand(-2, 2) : 0), { size: Math.min(t.w, t.h) });
+      await page.mouse.click(t.x, t.y);
+    } catch (e) { break; }
+    n++;
+    console.log("Flow consent pop-up: pressed '" + t.text + "' (boxes left empty)");
+    await page.waitForTimeout(1800).catch(() => {});
+  }
+  return n;
 }
 
 // Flow's "what's new" pop-ups that cover a freshly loaded project ("A faster, easier-to-reach Flow Agent" -> arrow -> "Smarter search"
@@ -151,6 +189,7 @@ async function createProject(page, h, backUrl) {
     await h.pause(2500, 6000);
     await fr.goto(homeUrl(), { waitUntil: "domcontentloaded" });
     await h.pause(6000, 10000);
+    await dismissWelcome(page, h); // the first-visit consent pop-up covers the whole start page and swallows the New project click
     await h.wander(page);
     let btn = null;
     for (let i = 0; i < 12 && !btn; i++) {
@@ -171,6 +210,7 @@ async function createProject(page, h, backUrl) {
       await h.pause(800, 1200);
       const cur = pid(page.url());
       if (cur && cur !== oldId) { id = cur; break; }
+      if (i === 3) await dismissWelcome(page, h); // a consent pop-up that appeared only after the click
       if (i === 6) {
         // some versions ask for a confirmation first
         const ok = page.locator('[role="dialog"]').locator("visible=true").getByRole("button", { name: /create|continue|start|confirm|done|ok/i }).first();
@@ -198,22 +238,26 @@ async function sidebarVisible(page, ms) {
   } catch (e) { return false; }
 }
 
-// No working project is open (no sidebar): try the saved project, then the FLOW_PROJECT_URL project, and when neither opens create a
-// NEW project on the Flow start page. Returns true when the browser ends up inside a working project, false when it could not
+// No working project is open (no sidebar): try the saved project and, when it does not open (or there is none), create a NEW project
+// on the Flow start page. Returns true when the browser ends up inside a working project, false when it could not
 // (not signed in, or the "New project" button is missing) - the caller then reports "not ready" like before.
 async function recover(page, h) {
-  if (/accounts\.google\.com|\/about(\/|\?|$)/.test(page.url())) return false; // signed out: cookies were rejected, nothing to create
+  if (/accounts\.google\.com|\/about(\/|\?|$)/.test(page.url())) {
+    // signed out: the saved session was rejected, nothing to create
+    console.log("::error::The saved Flow login session is signed out - run the 'Flow Login Refresh' workflow, then run this again");
+    return false;
+  }
   const fr = page.mainFrame();
   let here = pid(page.url());
   const st0 = readState();
   const tries = [];
   if (st0 && pid(st0.url)) tries.push({ label: "saved project", url: st0.url, saved: true });
-  if (pid(process.env.FLOW_URL)) tries.push({ label: "FLOW_PROJECT_URL project", url: process.env.FLOW_URL, saved: false });
   for (const t of tries) {
     if (pid(t.url) === here) { if (t.saved) forgetSaved(); continue; } // already here and it showed no sidebar: not usable
     try {
       await fr.goto(t.url, { waitUntil: "domcontentloaded" });
       await h.pause(7000, 11000);
+      await dismissWelcome(page, h);
     } catch (e) {}
     if (await sidebarVisible(page, 20000)) {
       console.log("Project rotation: using the " + t.label + " " + String(pid(t.url)).slice(0, 8));
@@ -226,7 +270,7 @@ async function recover(page, h) {
   console.log("Project rotation: no working project - creating a new one");
   const res = await createProject(page, h, homeUrl());
   if (!res.ok) return false;
-  writeState({ base: process.env.FLOW_URL || homeUrl(), url: res.url, runs: 1, limit: pickLimit(), lastRun: String(process.env.GITHUB_RUN_ID || "local") });
+  writeState({ base: homeUrl(), url: res.url, runs: 1, limit: pickLimit(), lastRun: String(process.env.GITHUB_RUN_ID || "local") });
   console.log("Project rotation: new project " + String(pid(res.url)).slice(0, 8) + " saved (no project was available)");
   return true;
 }
@@ -235,6 +279,7 @@ async function recover(page, h) {
 // Returns true once the step is handled (also when nothing had to be done or when it failed).
 async function maybeRotate(page, h) {
   if (handled || process.env.FLOW_PROJECT_ROTATION === "off") return true;
+  await dismissWelcome(page, h).catch(() => 0); // first-visit consent pop-up, if Flow shows it on this page
   if (!(await sidebarVisible(page, 25000))) {
     console.log("Project rotation: sidebar not visible - looking for a working project");
     let ok = false;
@@ -245,7 +290,7 @@ async function maybeRotate(page, h) {
   handled = true;
   try { await dismissDialogs(page, h); } catch (e) {}
 
-  const base = process.env.FLOW_URL || homeUrl();
+  const base = homeUrl();
   const runId = String(process.env.GITHUB_RUN_ID || "local");
   let st = readState();
   let due = false;
@@ -268,23 +313,29 @@ async function maybeRotate(page, h) {
       try { await dismissDialogs(page, h); } catch (e) {}
     }
   } else {
-    const want = st.url || base;
+    const want = st.url;
     if (pid(want) && pid(page.url()) !== pid(want)) {
       console.log("Project rotation: opening the project in use (" + String(pid(want)).slice(0, 8) + ")");
       try {
         await page.mainFrame().goto(want, { waitUntil: "domcontentloaded" });
         await h.pause(7000, 11000);
-        if (!(await sidebarVisible(page, 20000)) && st.url) {
-          console.log("::warning::Project rotation: the saved project did not open, back to the FLOW_PROJECT_URL project");
+        await dismissWelcome(page, h);
+        if (!(await sidebarVisible(page, 20000))) {
+          console.log("::warning::Project rotation: the saved project did not open - creating a new project");
           st.url = null;
-          await page.mainFrame().goto(base, { waitUntil: "domcontentloaded" });
-          await h.pause(7000, 11000);
+          const res = await createProject(page, h, base);
+          if (res.ok) {
+            st.url = res.url;
+            st.runs = 1;
+            st.limit = pickLimit();
+            try { await dismissDialogs(page, h); } catch (e) {}
+          }
         }
       } catch (e) {
         console.log("::warning::Project rotation: could not open the project in use: " + String(e && e.message).slice(0, 120));
       }
     }
-    console.log("Project rotation: run " + st.runs + " of " + st.limit + " in project " + String(pid(st.url || page.url() || base)).slice(0, 8));
+    console.log("Project rotation: run " + st.runs + " of " + st.limit + " in project " + String(pid(st.url || page.url())).slice(0, 8));
   }
 
   st.base = base;
@@ -295,4 +346,4 @@ async function maybeRotate(page, h) {
   return true;
 }
 
-module.exports = { maybeRotate, dismissDialogs };
+module.exports = { maybeRotate, dismissDialogs, dismissWelcome };
