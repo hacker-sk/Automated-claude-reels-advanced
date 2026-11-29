@@ -8,7 +8,8 @@
 //   A new project is created automatically when no project opens (no saved project, or it is dead/deleted) and the Flow start
 //   page shows the "New project" button (= the saved login works). Flow's first-visit consent pop-ups (step 1 "Experience and shape AI
 //   tools for creativity" accepted with the boxes left empty, step 2 "Review our privacy policy" whose Continue button stays grey until
-//   the text is scrolled to the end) and its changelog pop-ups ("Get started") are clicked away first.
+//   the text is scrolled to the end, and ANY further pop-up that Flow puts on top) and its changelog pop-ups ("Get started") are
+//   clicked away first.
 //
 // Rotation: every 4-5 Flow runs a brand-new Flow PROJECT is created (with human mouse moves, like the fresh Library step) and used for
 // the next runs.
@@ -102,46 +103,75 @@ function findNewProject(page) {
   });
 }
 
-// Flow's FIRST-VISIT consent pop-ups. They cover the whole page, so every click behind them (New project, the sidebar) lands on the
-// pop-up instead. There are TWO steps:
+// Flow's FIRST-VISIT pop-ups and ANY other pop-up that lands on top of the page. They cover the whole page, so every click behind them
+// (New project, the sidebar) lands on the pop-up instead. Known ones:
 //   step 1  "Experience and shape AI tools for creativity": the boxes "Opt in to marketing emails" / "Opt in to user research" are left
-//           EMPTY, only "Next" is pressed ("Sign out" is never clicked).
-//   step 2  "Review our privacy policy" (heading "Your data and Google Flow"): its "Continue" button stays grey/disabled until the policy
-//           text is scrolled to the very end. The scrollable text is scrolled down (script + mouse wheel) and then "Continue" is pressed.
-// Later "Done / Get started" steps are pressed the same way. "Sign out", "Previous", "Cancel" and "Close" are never clicked.
-// Never throws, at most 12 rounds. Returns the number of clicks.
+//           EMPTY, only "Next" is pressed.
+//   step 2  "Review our privacy policy": "Continue" stays grey until the policy text is scrolled to the very end, so the text is scrolled
+//           down (script + mouse wheel) and then "Continue" is pressed.
+// Anything else (a third step, a terms / feature / survey / notification pop-up, even one never seen before) is handled by the same loop:
+//   1. a forward button is pressed when it is usable: Next / Continue / Accept / Agree / Done / Got it / Get started / Save / OK / Finish ...
+//   2. a grey forward button means the text must be read to the end: the pop-up is scrolled down, then the loop looks again
+//   3. no forward button: a dismiss button is pressed: Skip / Not now / No thanks / Maybe later / Later / Dismiss / Close
+//   4. nothing usable after a few rounds: Escape is pressed once and the loop ends
+// Check boxes are never ticked. "Sign out", "Log out", "Delete", "Remove", "Cancel", "Discard", "Previous", "Back", "Upgrade" and "Subscribe"
+// are never clicked. The same button label is pressed at most 3 times (no endless loop). The "what's new" pop-up (changelog) is left
+// to dismissDialogs(). Never throws, at most 15 rounds. Returns the number of clicks.
 async function dismissWelcome(page, h) {
   let n = 0;
-  for (let i = 0; i < 12; i++) {
-    const t = await page.evaluate(() => {
+  let idle = 0;
+  const pressed = {};
+  for (let i = 0; i < 15; i++) {
+    const t = await page.evaluate((pressedMap) => {
       const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const label = (e) => ((e.getAttribute("aria-label") || "") + " " + (e.textContent || "")).replace(/\s+/g, " ").trim();
+      const FWD = /^(next|continue|accept|accept all|agree|i agree|agree and continue|done|got it|get started|save|ok|okay|finish|start|let's go|understood|confirm)$/i;
+      const SKIP = /^(skip|not now|no thanks|no, thanks|maybe later|remind me later|later|dismiss|close)$/i;
+      const BAD = /sign out|log out|logout|delete|remove|cancel|discard|upgrade|subscribe|purchase|buy |previous|back|changelog/i;
+      const usable = (e) => !e.disabled && e.getAttribute("aria-disabled") !== "true";
+      const DLG = '[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]';
+
+      // 1) the known consent pop-up, found by its text (works even when Flow gives the box no dialog role)
+      let root = null;
       const leaf = [...document.querySelectorAll("*")].find((e) => !e.children.length && vis(e) &&
         /opt in to marketing emails|opt in to user research|experience and shape ai tools|review our privacy policy|your data and google flow/i.test(e.textContent || ""));
-      if (!leaf) return null;
-      let box = leaf;
-      let btns = [];
-      const label = (e) => ((e.getAttribute("aria-label") || "") + " " + (e.textContent || "")).replace(/\s+/g, " ").trim();
-      for (let k = 0; k < 10 && box.parentElement; k++) {
-        box = box.parentElement;
-        btns = [...box.querySelectorAll('button,[role="button"]')].filter(vis).filter((e) => /^(next|continue|accept|agree|i agree|done|got it|get started|save)$/i.test(label(e)));
-        if (btns.length) break;
-      }
-      const b = btns.find((e) => !e.disabled && e.getAttribute("aria-disabled") !== "true");
-      if (!b) {
-        // Continue is grey: scroll every scrollable part of the pop-up to its end (the privacy text has to be read to the bottom)
-        const root = leaf.closest('[role="dialog"],[role="alertdialog"],dialog') || box;
-        const list = [root, ...root.querySelectorAll("*")];
-        for (const e of list) {
-          if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight;
+      const okBtn = (e) => FWD.test(label(e)) || SKIP.test(label(e));
+      if (leaf) {
+        let box = leaf;
+        for (let k = 0; k < 10 && box.parentElement; k++) {
+          box = box.parentElement;
+          if ([...box.querySelectorAll('button,[role="button"]')].filter(vis).some(okBtn)) break;
         }
-        const r = root.getBoundingClientRect();
-        return { none: true, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+        root = leaf.closest(DLG) || box;
       }
-      const r = b.getBoundingClientRect();
-      return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, text: label(b).slice(0, 30) };
-    }).catch(() => null);
+      // 2) any other visible dialog (not the changelog one, not one with a text field = real work UI)
+      if (!root) {
+        root = [...document.querySelectorAll(DLG)].find((d) => vis(d) && !/view all changelogs/i.test(d.textContent || "") &&
+          !d.querySelector('textarea,input[type="text"],input[type="search"],[contenteditable="true"]')) || null;
+      }
+      if (!root) return null;
+
+      const btns = [...root.querySelectorAll('button,[role="button"]')].filter(vis)
+        .filter((e) => !BAD.test(label(e)) && (pressedMap[label(e).slice(0, 30)] || 0) < 3);
+      const pt = (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, text: label(e).slice(0, 30) }; };
+      const fwd = btns.filter((e) => FWD.test(label(e)));
+      const go = fwd.find(usable);
+      if (go) return pt(go);
+      // a grey forward button: the text has to be scrolled to its end first
+      const grey = fwd.length > 0;
+      const skip = btns.find((e) => SKIP.test(label(e)) && usable(e));
+      if (skip && !grey) return pt(skip);
+      // scroll every scrollable part of the pop-up to its end
+      for (const e of [root, ...root.querySelectorAll("*")]) {
+        if (e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight;
+      }
+      const r = root.getBoundingClientRect();
+      return { none: true, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    }, pressed).catch(() => null);
     if (!t) break;
     if (t.none) {
+      idle++;
+      if (idle >= 4) { await page.keyboard.press("Escape").catch(() => {}); console.log("Flow pop-up: nothing usable to press - sent Escape"); break; }
       try {
         await page.mouse.move(t.cx, t.cy);
         for (let k = 0; k < 4; k++) { await page.mouse.wheel(0, 700); await page.waitForTimeout(250); }
@@ -149,12 +179,14 @@ async function dismissWelcome(page, h) {
       await page.waitForTimeout(1200).catch(() => {});
       continue;
     }
+    idle = 0;
     try {
       if (h && h.moveTo) await h.moveTo(page, t.x + (h.rand ? h.rand(-3, 3) : 0), t.y + (h.rand ? h.rand(-2, 2) : 0), { size: Math.min(t.w, t.h) });
       await page.mouse.click(t.x, t.y);
     } catch (e) { break; }
     n++;
-    console.log("Flow consent pop-up: pressed '" + t.text + "' (boxes left empty)");
+    pressed[t.text] = (pressed[t.text] || 0) + 1;
+    console.log("Flow pop-up: pressed '" + t.text + "' (boxes left empty)");
     await page.waitForTimeout(1800).catch(() => {});
   }
   return n;
@@ -209,12 +241,15 @@ async function createProject(page, h, backUrl) {
     await h.pause(2500, 6000);
     await fr.goto(homeUrl(), { waitUntil: "domcontentloaded" });
     await h.pause(6000, 10000);
-    await dismissWelcome(page, h); // the first-visit consent pop-ups cover the whole start page and swallow the New project click
+    await dismissWelcome(page, h); // first-visit pop-ups (and any other pop-up) cover the whole start page and swallow the New project click
     await h.wander(page);
     let btn = null;
     for (let i = 0; i < 12 && !btn; i++) {
       btn = await findNewProject(page).catch(() => null);
-      if (!btn) await h.pause(900, 1500);
+      if (!btn) {
+        if (i === 4 || i === 8) await dismissWelcome(page, h); // a pop-up that appeared late
+        await h.pause(900, 1500);
+      }
     }
     await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
     if (!btn) throw new Error("no 'New project' button found on " + String(page.url()).slice(0, 80));
@@ -230,7 +265,7 @@ async function createProject(page, h, backUrl) {
       await h.pause(800, 1200);
       const cur = pid(page.url());
       if (cur && cur !== oldId) { id = cur; break; }
-      if (i === 3) await dismissWelcome(page, h); // a consent pop-up that appeared only after the click
+      if (i === 3 || i === 12) await dismissWelcome(page, h); // a pop-up that appeared only after the click
       if (i === 6) {
         // some versions ask for a confirmation first
         const ok = page.locator('[role="dialog"]').locator("visible=true").getByRole("button", { name: /create|continue|start|confirm|done|ok/i }).first();
@@ -299,7 +334,7 @@ async function recover(page, h) {
 // Returns true once the step is handled (also when nothing had to be done or when it failed).
 async function maybeRotate(page, h) {
   if (handled || process.env.FLOW_PROJECT_ROTATION === "off") return true;
-  await dismissWelcome(page, h).catch(() => 0); // first-visit consent pop-ups, if Flow shows them on this page
+  await dismissWelcome(page, h).catch(() => 0); // first-visit pop-ups (and any other pop-up), if Flow shows them on this page
   if (!(await sidebarVisible(page, 25000))) {
     console.log("Project rotation: sidebar not visible - looking for a working project");
     let ok = false;
