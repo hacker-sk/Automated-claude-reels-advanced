@@ -5,6 +5,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-
-
 last requested: 2026-11-28 20:06 IST, re-run of the previously failed long landscape video (Hindi, ancient India video), continuing from the saved images, with the early-block fix and project rotation now in place
