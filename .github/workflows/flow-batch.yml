@@ -43,18 +43,11 @@ jobs:
     steps:
       - name: Check configuration
         env:
-          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
-          FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
         run: |
-          # FLOW_COOKIES_B64 (secret) and FLOW_PROJECT_URL (variable) are FALLBACKS only: the saved session (from Flow Login Refresh or the
-          # last run) and the saved project are used first, and a new project is created when none opens. Neither has to be set.
-          [ -z "$FLOW_COOKIES_B64" ] && echo "::notice::FLOW_COOKIES_B64 not set - using only the saved session (run Flow Login Refresh if none exists yet)"
-          [ -z "$FLOW_URL" ] && echo "::notice::FLOW_PROJECT_URL not set - the saved project is used, or a new project is created"
+          # Login = the saved Flow session ONLY (made by the Flow Login Refresh workflow, refreshed by every run). The project is the saved
+          # project or a NEW one created by the run itself. No cookie secret and no project variable are used any more.
           [ -z "$RCLONE_CONF" ] && echo "::warning::RCLONE_CONF not set - images will NOT be uploaded to Google Drive (artifact only)"
-          if [ -n "$FLOW_URL" ]; then
-            case "$FLOW_URL" in *"/project/"*) ;; *) echo "::warning::FLOW_PROJECT_URL does not look like a Flow project URL (expected .../project/<id>)";; esac
-          fi
           echo "Configuration checked"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -85,11 +78,16 @@ jobs:
           key: flow-session-${{ github.run_id }}
           restore-keys: |
             flow-session-
+      - name: Check that a saved login session exists
+        run: |
+          if [ ! -s flow-batch/session/cookies.json ]; then
+            echo "::error::No saved Flow login session. Run the 'Flow Login Refresh' workflow once, then run this again."
+            exit 1
+          fi
+          echo "Saved Flow session found"
       - name: Run Flow batch
         working-directory: flow-batch
         env:
-          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
-          FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
           PROMPTS_FILE: ${{ github.event_name == 'push' && 'prompts/doodle5.txt' || inputs.prompts_file }}
           FLOW_ASPECT: ${{ inputs.aspect }}
           FLOW_COUNT: ${{ inputs.count }}
