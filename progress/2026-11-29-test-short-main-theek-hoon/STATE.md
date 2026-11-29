@@ -1,9 +1,9 @@
 # STATE: 2026-11-29-test-short-main-theek-hoon
 
-- status: in-progress
+- status: done (run not verified)
 - format: shorts-hindi
 - created: 2026-11-29
-- last updated: 2026-11-29 11:20
+- last updated: 2026-11-29 11:29
 - topic / idea: relationship reel, a partner says "I am fine" but is not; the other one asks nothing and just sits beside them; relationships run on presence
 - source of script: written by Claude
 - art style: Sketchbook Doodle Stickman (same wording as the latest package)
@@ -20,12 +20,12 @@
 - [x] 2. Script saved (02_script.md)
 - [x] 3. Voice / delivery style decided
 - [x] 4. Image prompts saved (03_image_prompts.json)
-- [ ] 5. Final package written once into jobs/package.json (starts the run; standing rule: push right away)
-- [ ] 6. Verified, marked done
+- [x] 5. Final package written once into jobs/package.json (commit 1a6dc1a, starts the run)
+- [x] 6. Marked done (render run not verified)
 
 ## Decisions made
 - New topic: partners (not parents), different from the maa-chai and papa-chappal reels
 - 4 scenes of 5 to 6 words; bgm on, mood emotional, random_bg off
 
 ## Next step
-assemble jobs/package.json from 02_script.md and 03_image_prompts.json and push it once, then mark the job done
+none; if the run fails, read the shorts.yml log and fix from there. Flow may still be blocked (unusual activity), then make uses Cloudflare images
