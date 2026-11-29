@@ -40,6 +40,15 @@ jobs:
           npm install --no-audit --no-fund
           npx playwright install chromium
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb
+      # The newest saved session also holds project.json (the project in use + the 4-5 run counter shared by all Flow workflows).
+      # Restore it first, so the new cache saved below keeps that file next to the fresh cookies.
+      - name: Restore saved Flow session (keeps the saved project and its counter)
+        uses: actions/cache/restore@v4
+        with:
+          path: flow-batch/session
+          key: flow-session-${{ github.run_id }}
+          restore-keys: |
+            flow-session-
       - name: Log in and save session
         working-directory: flow-batch
         env:
