@@ -1,27 +1,26 @@
 #!/usr/bin/env node
-// Shorts Flow step with "fresh session" block retries (same idea as run_long.js and the "Flow images, pass 2" step of long_landscape.yml).
+// Shorts Flow step: session 1 with in-session block retries, then ONE fresh session ("pass 2") for the scenes that are still missing.
 //
-// Why: when Flow shows "We noticed some unusual activity", retrying inside the SAME browser (wait, reload, submit again) kept ending with
-// the same block. A brand-new session (new browser process, deleted profile, cookies loaded again, fresh extension queue, fresh warm-up,
-// only the scenes that still have no image) got past it and made images. So every block retry is now such a fresh session.
-//
-// How:
+// Same shape as run_long.js and long_landscape.yml ("Flow images, pass 1" / "pass 2"):
 //  1. Session 1 = the normal `node run_flow.js` with the prompts file (PROMPTS_FILE), on the browser profile that is already on disk
-//     (the restored history files). In-session block retries of run_flow.js are switched off (FLOW_BLOCK_RETRIES=0), so a blocked
-//     session ends at once and keeps the images it made.
-//  2. When the session ends blocked (debug/blocked-final.flag) and scenes are still missing: wait (LONG... see below), delete downloads,
-//     debug and profile, and run run_flow.js again with ONLY the missing prompts. Up to SHORTS_BLOCK_SESSIONS fresh sessions (default 5).
+//     (the restored history files). When Flow shows "We noticed some unusual activity", run_flow.js retries INSIDE this same session
+//     (up to SHORTS_INSESSION_RETRIES times, default 5).
+//  2. When session 1 still ends blocked (debug/blocked-final.flag) and scenes are still missing: wait, delete downloads, debug and
+//     profile, and run run_flow.js again in a brand-new browser session with ONLY the missing prompts (pass 2). That fresh session also
+//     has its own in-session retries (same limit). By default only ONE fresh session is used (SHORTS_FRESH_CAP, default 1).
 //     An EARLY block counts too (same rule as run_long.js): the warm-up image hit the "unusual activity" notice (debug/cooldown/cooldown.json
 //     says blocked) or the Start button never enabled ("Start button stayed disabled"), and the session made no image. run_flow.js writes NO
-//     blocked-final.flag in that case, so it is recognised here and handled exactly like a block: wait, then a fresh session.
+//     blocked-final.flag in that case, so it is recognised here and handled exactly like a block: wait, then the fresh session.
 //  3. Every session's images are kept in shorts_images/scene_NN.<ext> (NN = position of the prompt in the ORIGINAL prompts file). At the
 //     end downloads/final is rebuilt from that folder, so the "flow-images" artifact looks exactly like a single-session run
 //     (scene_NN.<ext> + manifest.json) and the make job needs no change.
 //  4. The cursor position is kept between the sessions (FLOW_CURSOR_FILE, see human.js).
-// Stops when Flow is still blocked after all fresh sessions, on an auth/settings error, when the time budget is used up, or when every
+// Stops when Flow is still blocked after the fresh session, on an auth/settings error, when the time budget is used up, or when every
 // scene has an image.
 //
-// Variables: SHORTS_BLOCK_SESSIONS (default 5, 0 = old behaviour: in-session retries of run_flow.js, no fresh session),
+// Variables: SHORTS_INSESSION_RETRIES (default 5 = block retries inside one session; run_flow.js reads them as FLOW_BLOCK_RETRIES),
+//            SHORTS_FRESH_CAP (default 1 = at most this many fresh sessions, whatever SHORTS_BLOCK_SESSIONS says),
+//            SHORTS_BLOCK_SESSIONS (fresh sessions wanted, the workflow passes 5 by default; 0 = no fresh session at all),
 //            SHORTS_BLOCK_WAITS_S (default "60,180,300,480,600" = seconds to wait before fresh session 1..5),
 //            FLOW_STEP_LIMIT_MIN (total time budget of this script in minutes, set by the workflow, default 95).
 const fs = require("fs");
@@ -41,7 +40,13 @@ const REJ_ALL = path.join(ROOT, "rejected_all");
 const CACHE = path.join(ROOT, "shorts_images");
 const CHUNK_FILE = "prompts/shorts_chunk.json";
 const FATAL_RE = /AUTH FAILED|SETTINGS MISMATCH|SETTINGS UNVERIFIED|secret is missing|Invalid model|Unknown aspect/i;
-const FRESH_MAX = (() => { const n = parseInt(process.env.SHORTS_BLOCK_SESSIONS || "5", 10); return Number.isNaN(n) ? 5 : Math.max(0, Math.min(n, 10)); })();
+const FRESH_CAP = (() => { const n = parseInt(process.env.SHORTS_FRESH_CAP || "1", 10); return Number.isNaN(n) ? 1 : Math.max(0, Math.min(n, 10)); })();
+const FRESH_MAX = (() => {
+  const n = parseInt(process.env.SHORTS_BLOCK_SESSIONS || "1", 10);
+  const wanted = Number.isNaN(n) ? 1 : Math.max(0, Math.min(n, 10));
+  return Math.min(wanted, FRESH_CAP);
+})();
+const INSESSION = (() => { const n = parseInt(process.env.SHORTS_INSESSION_RETRIES || "5", 10); return Number.isNaN(n) ? 5 : Math.max(0, Math.min(n, 10)); })();
 const FRESH_WAITS_S = (() => {
   const a = String(process.env.SHORTS_BLOCK_WAITS_S || "60,180,300,480,600").split(",").map((x) => parseFloat(x)).filter((x) => x >= 0);
   return a.length ? a : [60, 180, 300, 480, 600];
@@ -91,10 +96,10 @@ function runSession(sno, list, first) {
     fs.writeFileSync(path.join(ROOT, CHUNK_FILE), JSON.stringify(list.map((n) => all[n - 1])));
   }
   const leftMin = Math.max(12, Math.floor((STEP_MS - (Date.now() - started)) / 60000));
-  console.log("== Flow session " + sno + (first ? " (first)" : " (fresh: new browser, deleted profile)") + ": " + list.length + " prompt(s), " + leftMin + " min of step time left" + (FRESH_MAX > 0 ? ", a block ends the session at once" : ", in-session block retries on"));
+  console.log("== Flow session " + sno + (first ? " (first)" : " (fresh: new browser, deleted profile)") + ": " + list.length + " prompt(s), " + leftMin + " min of step time left, up to " + INSESSION + " in-session block retries");
   const env = Object.assign({}, process.env, { FLOW_STEP_LIMIT_MIN: String(leftMin), FLOW_CURSOR_FILE: CURSOR_FILE });
   if (!first) env.PROMPTS_FILE = CHUNK_FILE;
-  if (FRESH_MAX > 0) env.FLOW_BLOCK_RETRIES = "0"; // no in-session retries: the next retry is a fresh session
+  env.FLOW_BLOCK_RETRIES = String(INSESSION); // block retries happen inside the same session; the only new session is the one fresh pass
   const r = cp.spawnSync("node", ["run_flow.js"], {
     cwd: ROOT, timeout: (leftMin + 5) * 60000, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 1 << 28,
     stdio: ["ignore", "inherit", "pipe"], env
@@ -127,7 +132,7 @@ function runSession(sno, list, first) {
   }
   if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {
     blocked = true;
-    console.log("::warning::Flow is blocking this session (" + (warmBlocked ? "the warm-up image hit the 'unusual activity' notice" : "the Start button never enabled") + ") and no image was made - handled as a block: wait, then a fresh session");
+    console.log("::warning::Flow is blocking this session (" + (warmBlocked ? "the warm-up image hit the 'unusual activity' notice" : "the Start button never enabled") + ") and no image was made - handled as a block: wait, then the fresh session");
   }
   console.log("session " + sno + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));
   sessions.push({ session: sno, fresh: !first, prompts: list.length, new_images: got, blocked, exit_status: lastStatus, missing_before: miss0, missing_after: missing().length });
@@ -147,7 +152,7 @@ let freshRuns = 0;
 while (blocked && !fatal) {
   const miss = missing();
   if (!miss.length) break;
-  if (freshRuns >= FRESH_MAX) break; // still blocked after every fresh session
+  if (freshRuns >= FRESH_MAX) break; // still blocked after the fresh session(s)
   const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];
   const left = STEP_MS - (Date.now() - started);
   if (left < (w + 12 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough step time left for another fresh session (" + Math.max(0, Math.round(left / 60000)) + " min left)"); break; }
@@ -190,7 +195,7 @@ try {
   rm(DEBUG);
   fs.mkdirSync(DEBUG, { recursive: true });
   if (fs.existsSync(SESS_DEBUG)) fs.cpSync(SESS_DEBUG, DEBUG, { recursive: true });
-  fs.writeFileSync(path.join(DEBUG, "shorts-sessions.json"), JSON.stringify({ sessions, fresh_sessions_used: freshRuns, fresh_sessions_max: FRESH_MAX, still_blocked: blocked, out_of_time: outOfTime }, null, 2));
+  fs.writeFileSync(path.join(DEBUG, "shorts-sessions.json"), JSON.stringify({ sessions, fresh_sessions_used: freshRuns, fresh_sessions_max: FRESH_MAX, in_session_retries: INSESSION, still_blocked: blocked, out_of_time: outOfTime }, null, 2));
 } catch (e) {}
 
 const line = "SHORTS_FLOW_IMAGES " + (N - miss.length) + " of " + N + (miss.length ? " | missing: " + miss.join(",") : " | complete") + " | sessions " + sessions.length;
