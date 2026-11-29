@@ -15,7 +15,7 @@ name: Hindi Shorts
 #   flow:    only the browser work. Downloads "flow-prep", then run_shorts_flow.js runs run_flow.js, which generates the scene images
 #            with Google Flow (ZAPI FLOW extension, same setup as flow-batch.yml, 10 minute wait cap; it stops at once when Flow shows
 #            "We noticed some unusual activity"). Every block retry is then a FRESH session, like the "pass 2" of the long video
-#            workflow: wait (about 1, 3, 5, 8 and 10 minutes), new browser, deleted profile, cookies loaded again, only the scenes
+#            workflow: wait (about 1, 3, 5, 8 and 10 minutes), new browser, deleted profile, saved login loaded again, only the scenes
 #            that still have no image, up to 5 times within the step time budget FLOW_STEP_LIMIT_MIN. An early block (the warm-up image
 #            hit the notice, or the Start button never enabled, and no image was made) counts as a block too, like in run_long.js.
 #            The images of all sessions are merged. run_flow.js matches every image to its prompt through Flow's own media ids, saves it as scene_NN.<ext>, retries
@@ -31,8 +31,8 @@ name: Hindi Shorts
 # If prepare fails, Flow is skipped and the normal providers make all images.
 # Switch Flow off with the repository variable FLOW_ENABLED = "false". Optional variable FLOW_MODEL (default Nano Banana 2.1).
 # Flow image shape: 3:4 by default. Set the repository variable FLOW_ASPECT to square (or portrait, landscape, 4:3) to change it.
-# The FLOW_COOKIES_B64 secret and the FLOW_PROJECT_URL variable are FALLBACKS only and do not have to exist: the saved session (Flow Login
-# Refresh or the last run) and the saved project are used first, and a new project is created when none opens (see flow-batch/project_rotation.js).
+# Flow login = the saved Flow session ONLY (made by the "Flow Login Refresh" workflow, refreshed by every run). The Flow project is the
+# saved project or a NEW one created by the run itself (see flow-batch/project_rotation.js). No cookie secret and no project variable are used.
 # Python packages: prepare and make install the SAME pinned versions (constraints.txt, CPU torch 2.8.0) on Ubuntu 24.04.
 
 on:
@@ -93,17 +93,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the Flow setup and the package
+      - name: Check the package
         id: pkg
         env:
           PACKAGE_INPUT: ${{ inputs.package }}
-          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
-          FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
         run: |
-          # FLOW_COOKIES_B64 and FLOW_PROJECT_URL are fallbacks only: nothing is required here. If no login works at all, the flow job
-          # fails by itself and the make job still makes every image with the normal providers.
-          [ -z "$FLOW_COOKIES_B64" ] && echo "::notice::FLOW_COOKIES_B64 not set - only the saved Flow session is used (run Flow Login Refresh if none exists yet)"
-          [ -z "$FLOW_URL" ] && echo "::notice::FLOW_PROJECT_URL not set - the saved project is used, or a new project is created"
+          # Nothing about the Flow login is checked here: the flow job uses the saved session only (Flow Login Refresh). If no login works,
+          # the flow job fails by itself and the make job still makes every image with the normal providers.
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             cp jobs/package.json /tmp/package.json
           else
@@ -228,8 +224,16 @@ jobs:
           restore-keys: |
             flow-session-
 
+      - name: Check that a saved login session exists
+        run: |
+          if [ ! -s flow-batch/session/cookies.json ]; then
+            echo "::error::No saved Flow login session. Run the 'Flow Login Refresh' workflow once. The make job still makes the images with the normal providers."
+            exit 1
+          fi
+          echo "Saved Flow session found"
+
       # Browser history carried over between runs: only the small history files of the Chromium profile (no cookies, no passwords,
-      # no site storage, no caches). The login itself still comes from the saved session / FLOW_COOKIES_B64 above.
+      # no site storage, no caches). The login itself still comes from the saved session above.
       - name: Restore saved browser history
         uses: actions/cache/restore@v4
         with:
@@ -249,8 +253,6 @@ jobs:
         timeout-minutes: 105
         working-directory: flow-batch
         env:
-          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
-          FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
           PROMPTS_FILE: prompts/shorts_flow.json
           FLOW_ASPECT: ${{ vars.FLOW_ASPECT || '3:4' }}
           FLOW_COUNT: "1"
