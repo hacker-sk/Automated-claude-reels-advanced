@@ -4,11 +4,11 @@ const path = require("path");
 const zlib = require("zlib");
 const crypto = require("crypto");
 const { chromium } = require("playwright");
-const { applyFlowSettings, resolveAspect, matchesAspect } = require("./flow_helpers");
+const { applyFlowSettings, resolveAspect, matchesAspect, setThinkingLevel, readPopoverState } = require("./flow_helpers");
 const { parseDoneMessage, isQueueComplete, detectOverGeneration, computeBatchStatus, validateModel, uniqueName } = require("./flow_utils");
 const { turnOffSerial } = require("./ext_settings");
 const { createMediaTracker } = require("./flow_match");
-const { chooseCooldown, pickCooldownPrompts, looseModelRe } = require("./cooldown");
+const { chooseWarmup, pickCooldownPrompts, looseModelRe } = require("./cooldown");
 
 const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, "config.json"), "utf8"));
 const FLOW_URL = process.env.FLOW_URL || cfg.flowUrl;
@@ -172,17 +172,26 @@ const STEP_LIMIT_MS = (() => { const m = parseFloat(process.env.FLOW_STEP_LIMIT_
 // Longest wait for the images of ONE block retry: a long video (FLOW_MAX_WAIT_MIN set by run_long.js) may need hours, a Shorts batch minutes.
 const BLOCK_GEN_CAP_MIN = parseFloat(process.env.FLOW_MAX_WAIT_MIN || "") > 0 ? 600 : 8;
 
-// Warm-up pass (FIRST step, before the thumbnail and the real images): Flow is switched to a RANDOM ratio and model and 1..COOL_MAX
-// throwaway images are made. They are never kept. Then Flow is switched to the wanted settings for the real images.
-// COOL_MAX comes from config.json cooldown.images (default 2, max 2, 0 = off); env FLOW_COOLDOWN_IMAGES overrides it.
+// Warm-up pass (FIRST step, before the thumbnail and the real images): 2 or 3 throwaway generations, EACH with its own RANDOM settings taken
+// from the Flow settings panel: ratio, model, thinking level (Low / Medium / High) and image count (x1-x4). They are never kept. Then Flow
+// is switched back to the wanted settings for the real images.
+// COOL_MAX comes from config.json cooldown.images (default 3, max 3, 0 = off; 1 = exactly 1, 2 = exactly 2, 3 = 2 or 3 generations);
+// env FLOW_COOLDOWN_IMAGES overrides it. A random pick that the panel says would cost more than cooldown.maxCredits credits is skipped.
 const COOL_MAX = (() => {
   const e = (process.env.FLOW_COOLDOWN_IMAGES || "").trim();
-  const v = e !== "" ? parseInt(e, 10) : (cfg.cooldown && cfg.cooldown.images !== undefined ? cfg.cooldown.images : 2);
-  return Number.isNaN(v) ? 0 : Math.max(0, Math.min(v, 2));
+  const v = e !== "" ? parseInt(e, 10) : (cfg.cooldown && cfg.cooldown.images !== undefined ? cfg.cooldown.images : 3);
+  return Number.isNaN(v) ? 0 : Math.max(0, Math.min(v, 3));
 })();
+const COOL_MIN = Math.min(2, COOL_MAX);
 const COOL_MODELS = (cfg.cooldown && Array.isArray(cfg.cooldown.models) && cfg.cooldown.models.length) ? cfg.cooldown.models : (cfg.allowedModels || []);
 const COOL_ASPECTS = (cfg.cooldown && Array.isArray(cfg.cooldown.aspects) && cfg.cooldown.aspects.length) ? cfg.cooldown.aspects : ["9:16", "16:9", "1:1", "3:4", "4:3"];
-const COOL_WAIT_MS = 4 * 60000;
+const COOL_THINK = (cfg.cooldown && Array.isArray(cfg.cooldown.thinking) && cfg.cooldown.thinking.length) ? cfg.cooldown.thinking : ["Low", "Medium", "High"];
+const COOL_COUNTS = (() => {
+  const c = (cfg.cooldown && Array.isArray(cfg.cooldown.counts) ? cfg.cooldown.counts : [1, 2, 3, 4]).map(Number).filter((n) => n >= 1 && n <= 4);
+  return c.length ? c : [1, 2, 3, 4];
+})();
+const COOL_MAX_CREDITS = cfg.cooldown && cfg.cooldown.maxCredits !== undefined && !Number.isNaN(Number(cfg.cooldown.maxCredits)) ? Number(cfg.cooldown.maxCredits) : 0;
+const COOL_WAIT_MS = 3 * 60000; // longest wait for ONE warm-up generation
 
 // Optional thumbnail pass, in the SAME browser session: it runs first with its own settings (portrait by default), the image is
 // copied to THUMB_OUT_DIR, then Flow is switched back to the scene settings (and verified) before the scenes are submitted.
@@ -797,7 +806,7 @@ async function dumpUiText(ui, name) {
     const began = Date.now();
     while (Date.now() - began < maxMs) {
       const txt = await ui.locator(cfg.selectors.status).innerText().catch(() => "");
-      const stale = ignoreText && txt === ignoreText && Date.now() - began < 60000;
+      const stale = ignoreText && txt === ignoreText && Date.now() - began < 90000;
       if (!stale) {
         const body = Date.now() - began > 20000 ? await ui.locator("body").innerText().catch(() => "") : "";
         const rows = body ? parseQueue(body, list) : [];
@@ -811,16 +820,18 @@ async function dumpUiText(ui, name) {
     return { finished: false, blocked: false };
   }
 
-  // Warm-up pass (FIRST step, before the thumbnail and the real images): Flow is switched to a RANDOM ratio and model (different from the
-  // wanted ratio) and 1..COOL_MAX throwaway images are made. They are never kept: while COOLING the download hook deletes every download,
-  // the media tracker is detached, and nothing goes into the manifest. Afterwards COOLING is switched off, every download folder is
-  // emptied, the media tracker is attached again, and the caller switches Flow to the wanted settings (applySceneSettings), like a person
-  // would. Screenshots go to debug/cooldown. Never throws, never changes the batch status.
+  // Warm-up pass (FIRST step, before the thumbnail and the real images): 2 or 3 throwaway generations (COOL_MIN..COOL_MAX), EACH with its own
+  // RANDOM settings from the Flow settings panel - ratio, model, thinking level and image count (x1-x4). A pick that the panel says would
+  // cost more than COOL_MAX_CREDITS credits is skipped and another one is drawn. The images are never kept: while COOLING the download hook
+  // deletes every download, the media tracker is detached, and nothing goes into the manifest. Afterwards COOLING is switched off, every
+  // download folder is emptied, the media tracker is attached again, and the caller switches Flow back to the wanted settings
+  // (applySceneSettings) and the thinking level back to what it was, like a person would. Screenshots go to debug/cooldown.
+  // Never throws, never changes the batch status.
   async function cooldownPass() {
-    const out = { enabled: COOL_MAX > 0, position: "start", ran: false, picked: null, chip: null, model_differs: null, prompts: 0, finished: false, blocked: false, discarded: 0, skipped: null, error: null, attempts: [] };
+    const out = { enabled: COOL_MAX > 0, position: "start", ran: false, picked: null, chip: null, model_differs: null, prompts: 0, finished: false, blocked: false, discarded: 0, skipped: null, error: null, attempts: [], generations: [], think_initial: null };
     if (!COOL_MAX) { out.skipped = "off"; return out; }
     if (blocked) { out.skipped = "Flow blocked"; return out; }
-    if (Date.now() - SCRIPT_START + 8 * 60000 > STEP_LIMIT_MS) { out.skipped = "not enough step time left"; return out; }
+    if (Date.now() - SCRIPT_START + (COOL_MAX * 3 + 6) * 60000 > STEP_LIMIT_MS) { out.skipped = "not enough step time left"; return out; }
     const cdir = path.join(DEBUG_DIR, "cooldown");
     let detached = false;
     try {
@@ -828,44 +839,67 @@ async function dumpUiText(ui, name) {
       try { context.off("response", TRACKER.onResponse); detached = true; } catch (e) {}
       mark('cooldown_start');
       await flow.bringToFront().catch(() => {});
+      // The thinking level Flow shows now, so it can be put back after the warm-up.
+      const st0 = await readPopoverState(flow).catch(() => null);
+      out.think_initial = st0 && st0.selected ? st0.selected : null;
+      console.log("Warm-up: thinking level before the warm-up: " + (out.think_initial || "not readable (it will be set back to Medium)"));
+      const total = COOL_MIN + Math.floor(Math.random() * (COOL_MAX - COOL_MIN + 1));
+      const list = pickCooldownPrompts(total);
+      console.log("Warm-up: " + total + " throwaway generation(s), each with its own random settings");
       const tried = [];
-      let applied = null;
-      for (let a = 1; a <= 3 && !applied; a++) {
-        const pick = chooseCooldown({ wantAspect: ASP.label, wantModel: WANT.model, models: COOL_MODELS, aspects: COOL_ASPECTS, tried });
-        if (!pick) break;
-        tried.push(pick);
-        const res = await applyFlowSettings(flow, { agent: "off", model: pick.model, aspect: pick.aspect, count: 1 }, cdir);
-        out.attempts.push({ aspect: pick.aspect, model: pick.model, verdict: res.verdict, chip: res.chipAfter || null });
-        console.log("Warm-up settings try " + a + ": " + pick.model + " / " + pick.aspect + " -> " + res.verdict + " (" + (res.chipAfter || "chip unreadable") + ")");
-        if (res.verdict === "ok") { applied = res; out.picked = pick; out.chip = res.chipAfter; out.model_differs = !looseModelRe(WANT.model).test(res.chipAfter || ""); }
-      }
-      await flow.screenshot({ path: path.join(cdir, "random-settings.png") }).catch(() => {});
-      if (!applied) { out.skipped = "random settings could not be verified, nothing generated"; console.log("Warm-up: " + out.skipped); return out; }
       await openUi();
-      const n = 1 + Math.floor(Math.random() * COOL_MAX);
-      const list = pickCooldownPrompts(n);
-      out.prompts = list.length;
-      const before = await ui.locator(cfg.selectors.status).innerText().catch(() => "");
       COOLING = true;
-      await submit(list);
-      await ui.locator(cfg.selectors.startButton).click();
-      out.ran = true;
-      await flow.bringToFront().catch(() => {});
-      mark('cooldown_start_clicked');
-      console.log("Warm-up: " + list.length + " throwaway image(s) started on " + out.chip);
-      await flow.waitForTimeout(8000);
-      await ui.screenshot({ path: path.join(cdir, "ui-started.png") }).catch(() => {});
-      const w = await cooldownWait(list.length, list, before, COOL_WAIT_MS);
-      out.finished = w.finished;
-      out.blocked = w.blocked;
-      await flow.screenshot({ path: path.join(cdir, "images-end.png") }).catch(() => {});
-      await ui.screenshot({ path: path.join(cdir, "ui-end.png") }).catch(() => {});
+      let allFinished = true;
+      for (let g = 1; g <= total; g++) {
+        if (blocked || out.blocked) break;
+        if (Date.now() - SCRIPT_START + 8 * 60000 > STEP_LIMIT_MS) { console.log("Warm-up: not enough step time left for generation " + g + " - stopping the warm-up here"); break; }
+        await flow.bringToFront().catch(() => {});
+        let ok = null;
+        for (let a = 1; a <= 4 && !ok; a++) {
+          const pick = chooseWarmup({ models: COOL_MODELS, aspects: COOL_ASPECTS, thinking: COOL_THINK, counts: COOL_COUNTS, tried });
+          if (!pick) break;
+          tried.push(pick);
+          const res = await applyFlowSettings(flow, { agent: "off", model: pick.model, aspect: pick.aspect, count: pick.count }, cdir);
+          out.attempts.push({ generation: g, aspect: pick.aspect, model: pick.model, thinking: pick.thinking, count: pick.count, verdict: res.verdict, chip: res.chipAfter || null });
+          console.log("Warm-up " + g + "/" + total + " settings try " + a + ": " + pick.model + " / " + pick.aspect + " / thinking " + (pick.thinking || "-") + " / x" + pick.count + " -> " + res.verdict + " (" + (res.chipAfter || "chip unreadable") + ")");
+          if (res.verdict !== "ok") continue;
+          const th = await setThinkingLevel(flow, pick.thinking);
+          console.log("Warm-up " + g + "/" + total + " thinking level: " + (th.supported ? (th.ok ? "set to " + pick.thinking : "NOT set") : "this model has none") + " | panel says it uses " + (th.credits === null ? "an unknown number of" : th.credits) + " credits");
+          if (th.supported && !th.ok) continue;
+          if (th.credits !== null && th.credits > COOL_MAX_CREDITS) { console.log("Warm-up " + g + "/" + total + ": " + th.credits + " credits is more than the allowed " + COOL_MAX_CREDITS + " - drawing other settings"); continue; }
+          ok = { pick, res, th };
+        }
+        if (!ok) { console.log("Warm-up: no usable random settings for generation " + g + " - stopping the warm-up here"); break; }
+        out.picked = ok.pick;
+        out.chip = ok.res.chipAfter;
+        out.model_differs = !looseModelRe(WANT.model).test(ok.res.chipAfter || "");
+        await flow.screenshot({ path: path.join(cdir, "random-settings-" + g + ".png") }).catch(() => {});
+        const before = await ui.locator(cfg.selectors.status).innerText().catch(() => "");
+        await submit([list[g - 1]]);
+        await ui.locator(cfg.selectors.startButton).click();
+        out.ran = true;
+        out.prompts += 1;
+        await flow.bringToFront().catch(() => {});
+        mark('cooldown_' + g + '_start_clicked');
+        console.log("Warm-up " + g + "/" + total + ": throwaway generation started on " + ok.res.chipAfter + " (thinking " + (ok.pick.thinking || "-") + ")");
+        await flow.waitForTimeout(8000);
+        const w = await cooldownWait(1, [list[g - 1]], before, COOL_WAIT_MS);
+        if (!w.finished) allFinished = false;
+        if (w.blocked) out.blocked = true;
+        out.generations.push({ n: g, aspect: ok.pick.aspect, model: ok.pick.model, thinking: ok.pick.thinking, count: ok.pick.count, credits: ok.th.credits, finished: w.finished, blocked: w.blocked });
+        await flow.screenshot({ path: path.join(cdir, "images-end-" + g + ".png") }).catch(() => {});
+        await ui.screenshot({ path: path.join(cdir, "ui-end-" + g + ".png") }).catch(() => {});
+        console.log("Warm-up " + g + "/" + total + " done: finished=" + w.finished + " blocked=" + w.blocked);
+        // A short human-like pause before the next generation.
+        if (g < total && !w.blocked) await flow.waitForTimeout(4000 + Math.floor(Math.random() * 8000));
+      }
+      out.finished = out.ran && allFinished;
       await dumpUiText(ui, "cooldown/ui-end-text.txt").catch(() => {});
       // Let the auto-download arrive while COOLING is still on, so it is deleted and never reaches the download folders.
       await flow.waitForTimeout(15000);
       out.discarded = DL_NAMES.filter((r) => r.cooldown).length;
-      mark('cooldown_end_' + (w.finished ? 'finished' : w.blocked ? 'blocked' : 'timeout'));
-      console.log("Warm-up done: finished=" + w.finished + " blocked=" + w.blocked + " downloads discarded=" + out.discarded + " - now switching to the wanted settings");
+      mark('cooldown_end_' + (out.finished ? 'finished' : out.blocked ? 'blocked' : 'partial'));
+      console.log("Warm-up done: generations=" + out.generations.length + " finished=" + out.finished + " blocked=" + out.blocked + " downloads discarded=" + out.discarded + " - now switching to the wanted settings");
     } catch (e) {
       out.error = String(e && e.message).slice(0, 200);
       console.log("::warning::Warm-up pass failed (the batch is not affected, continuing with the real images): " + out.error);
@@ -881,7 +915,7 @@ async function dumpUiText(ui, name) {
     return out;
   }
 
-  // ---- Pass 0: warm-up - random settings + 1-2 throwaway images, nothing kept. Runs FIRST, before any real image ----
+  // ---- Pass 0: warm-up - 2-3 throwaway generations with random settings, nothing kept. Runs FIRST, before any real image ----
   const cool = await cooldownPass();
   const switchedAway = cool.attempts.length > 0; // Flow may now show the random settings, so the switch back is verified (with one reload)
 
@@ -891,6 +925,12 @@ async function dumpUiText(ui, name) {
 
   // ---- Pass 2: scenes in the normal (wanted) settings ----
   await applySceneSettings(thumb.ran || switchedAway);
+  if (switchedAway) {
+    // The warm-up may have changed the thinking level: put it back (what it was before; Medium when that could not be read).
+    const wantThink = cool.think_initial || "Medium";
+    const tr = await setThinkingLevel(flow, wantThink);
+    console.log("Thinking level set back to " + wantThink + ": " + (tr.supported ? (tr.ok ? "ok" : "NOT verified") : "this model has none"));
+  }
   await openUi();
   const staleStatus = (thumb.ran || cool.ran) ? await ui.locator(cfg.selectors.status).innerText().catch(() => "") : "";
 
@@ -1080,7 +1120,8 @@ async function dumpUiText(ui, name) {
   if (process.env.GITHUB_STEP_SUMMARY) {
     const s = EVID.summary;
     const cd = s.cooldown;
-    const cdText = !cd.enabled ? "off" : cd.skipped ? "skipped (" + cd.skipped + ")" : (cd.ran ? cd.prompts + " throwaway image(s) on " + cd.chip + ", finished: " + cd.finished + ", discarded: " + cd.discarded : "not run") + (cd.error ? " | error: " + cd.error : "");
+    const gens = (cd.generations || []).map((g) => g.model + " / " + g.aspect + " / thinking " + (g.thinking || "-") + " / x" + g.count).join("; ");
+    const cdText = !cd.enabled ? "off" : cd.skipped ? "skipped (" + cd.skipped + ")" : (cd.ran ? cd.prompts + " throwaway generation(s): " + gens + " | all finished: " + cd.finished + ", downloads discarded: " + cd.discarded : "not run") + (cd.error ? " | error: " + cd.error : "");
     const md = ["### Flow batch result: " + s.batch_status, "", verdict.reasons.length ? "Reasons: " + verdict.reasons.join("; ") : "All prompts completed and verified.", "", "| Item | Value |", "|---|---|",
       "| Prompts | " + s.prompts + " |", "| Wanted | " + s.wanted.model + ", " + s.wanted.ratio + ", x" + s.wanted.per_prompt + " |",
       "| Settings verified | " + s.settings_verified + " (" + s.settings_verdict + ") |", "| Generation completed / failed / unfinished | " + s.generation_completed + " / " + s.generation_failed + " / " + s.generation_unfinished + " |",
