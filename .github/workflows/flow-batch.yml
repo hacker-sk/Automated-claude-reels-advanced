@@ -47,13 +47,15 @@ jobs:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           FLOW_URL: ${{ vars.FLOW_PROJECT_URL }}
         run: |
-          miss=""
-          [ -z "$FLOW_COOKIES_B64" ] && miss="$miss FLOW_COOKIES_B64(secret)"
-          [ -z "$FLOW_URL" ] && miss="$miss FLOW_PROJECT_URL(variable)"
-          if [ -n "$miss" ]; then echo "::error::Missing repository settings:$miss"; exit 1; fi
+          # FLOW_COOKIES_B64 (secret) and FLOW_PROJECT_URL (variable) are FALLBACKS only: the saved session (from Flow Login Refresh or the
+          # last run) and the saved project are used first, and a new project is created when none opens. Neither has to be set.
+          [ -z "$FLOW_COOKIES_B64" ] && echo "::notice::FLOW_COOKIES_B64 not set - using only the saved session (run Flow Login Refresh if none exists yet)"
+          [ -z "$FLOW_URL" ] && echo "::notice::FLOW_PROJECT_URL not set - the saved project is used, or a new project is created"
           [ -z "$RCLONE_CONF" ] && echo "::warning::RCLONE_CONF not set - images will NOT be uploaded to Google Drive (artifact only)"
-          case "$FLOW_URL" in *"/project/"*) ;; *) echo "::warning::FLOW_PROJECT_URL does not look like a Flow project URL (expected .../project/<id>)";; esac
-          echo "Configuration present"
+          if [ -n "$FLOW_URL" ]; then
+            case "$FLOW_URL" in *"/project/"*) ;; *) echo "::warning::FLOW_PROJECT_URL does not look like a Flow project URL (expected .../project/<id>)";; esac
+          fi
+          echo "Configuration checked"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
