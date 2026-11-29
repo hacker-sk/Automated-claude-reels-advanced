@@ -1,5 +1,7 @@
 // Logs in to Google with credentials from repo secrets and saves fresh Flow session cookies
 // to session/cookies.json (same format run_flow.js reads). Never logs or uploads cookie values.
+// Then it creates ONE Flow project and saves its address to session/project.json (counter at 0), so the runs that follow use the
+// project made here; run_flow.js / project_rotation.js replace it with a new one only every 4-5 runs.
 // Supports the "tap Yes on your phone" prompt: it waits for you to approve it on your phone.
 // After approval it clicks through Google's optional extra screens (recovery info, passkey offer,
 // terms, etc.) by pressing Skip / Not now / Cancel / Accept, scrolling to the button and ticking
@@ -12,10 +14,11 @@ const crypto = require("crypto");
 const EMAIL = (process.env.FLOW_GOOGLE_EMAIL || "").trim();
 const PASSWORD = process.env.FLOW_GOOGLE_PASSWORD || "";
 const TOTP_SECRET = (process.env.FLOW_GOOGLE_TOTP_SECRET || "").replace(/\s+/g, "");
-const FLOW_URL = (process.env.FLOW_URL || "").trim() || "https://labs.google/fx/tools/flow";
+const FLOW_URL = "https://labs.google/fx/tools/flow";
 const WAIT_SEC = Number(process.env.LOGIN_WAIT_SEC) || 270;
 const SESS_DIR = path.resolve(__dirname, "session");
 const SESS_FILE = path.join(SESS_DIR, "cookies.json");
+const PROJECT_FILE = path.join(SESS_DIR, "project.json");
 const DEBUG_DIR = path.resolve(__dirname, "debug-login");
 fs.mkdirSync(SESS_DIR, { recursive: true });
 fs.mkdirSync(DEBUG_DIR, { recursive: true });
@@ -156,6 +159,83 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
     return did ? did.replace(/, $/, "") : "";
   };
 
+  // Flow's first-visit consent pop-up ("Experience and shape AI tools for creativity": two empty boxes "Opt in to marketing emails" /
+  // "Opt in to user research", buttons "Sign out" / "Next"). It covers the page. The boxes are left EMPTY and only Next / Continue / Done
+  // is pressed. "Sign out" is never clicked.
+  const dismissWelcome = async () => {
+    let n = 0;
+    for (let i = 0; i < 6; i++) {
+      const marker = page.getByText(/experience and shape ai tools|opt in to marketing emails|opt in to user research/i).first();
+      if (!(await marker.isVisible().catch(() => false))) break;
+      const btn = page.getByRole("button", { name: /^(next|continue|accept|agree|done|got it|get started|save)$/i }).first();
+      if (!(await btn.isVisible().catch(() => false))) { await page.waitForTimeout(1200); continue; }
+      const label = (await btn.innerText().catch(() => "")).trim();
+      await btn.click({ timeout: 5000 }).catch(() => {});
+      n++;
+      log("Flow welcome pop-up: pressed '" + label + "' (boxes left empty)");
+      await page.waitForTimeout(1800);
+    }
+    return n;
+  };
+
+  const projId = (u) => { const m = /\/project\/([0-9a-zA-Z-]{8,})/.exec(String(u || "")); return m ? m[1] : null; };
+
+  // Creates one Flow project (the "New project" tile on Flow's start page) and saves its address to session/project.json with the run
+  // counter at 0, so run_flow.js uses it for the next 4-5 runs. A failure only prints a warning: the cookies are already saved and the
+  // first run creates a project itself.
+  const saveProject = async () => {
+    try {
+      let url = page.url();
+      if (!projId(url)) {
+        await dismissWelcome();
+        let btn = null;
+        for (let i = 0; i < 12 && !btn; i++) {
+          btn = await page.evaluate(() => {
+            const RE = /new project|create (a )?(new )?project|start (a )?(new )?project/i;
+            let best = null;
+            for (const el of document.querySelectorAll('button,[role="button"],a,[tabindex]')) {
+              const b = el.getBoundingClientRect();
+              if (!b.width || !b.height || b.bottom < 0 || b.top > window.innerHeight) continue;
+              const t = ((el.getAttribute("aria-label") || "") + " " + (el.textContent || "")).replace(/\s+/g, " ").trim();
+              if (t.length > 80 || !RE.test(t)) continue;
+              if (!best || t.length < best.len) best = { x: b.x + b.width / 2, y: b.y + b.height / 2, len: t.length, text: t.slice(0, 40) };
+            }
+            return best;
+          }).catch(() => null);
+          if (!btn) await page.waitForTimeout(1200);
+        }
+        await shot("new-project-home");
+        if (!btn) throw new Error("no 'New project' button found");
+        log("Creating the Flow project: clicking '" + btn.text + "'");
+        await page.mouse.move(btn.x, btn.y, { steps: 14 });
+        await page.waitForTimeout(400);
+        await page.mouse.click(btn.x, btn.y);
+        let id = null;
+        for (let i = 0; i < 30 && !id; i++) {
+          await page.waitForTimeout(1000);
+          id = projId(page.url());
+          if (!id && i === 4) await dismissWelcome();
+        }
+        if (!id) throw new Error("the new project address did not appear after the click");
+        await page.waitForTimeout(5000);
+        url = page.url();
+      }
+      const m = /^(https?:\/\/[^?#]*?\/project\/[0-9a-zA-Z-]+)/.exec(url);
+      const state = {
+        base: FLOW_URL,
+        url: m ? m[1] : url,
+        runs: 0,
+        limit: 4 + Math.floor(Math.random() * 2),
+        lastRun: "login-" + String(process.env.GITHUB_RUN_ID || "local"),
+      };
+      fs.writeFileSync(PROJECT_FILE, JSON.stringify(state));
+      await shot("flow-project");
+      log("Saved the Flow project to session/project.json (new project after " + state.limit + " runs)");
+    } catch (e) {
+      log("WARNING: Flow project not saved (" + String(e && e.message).slice(0, 140) + ") - the first run creates one itself");
+    }
+  };
+
   let exitCode = 0;
   try {
     log("Opening Google sign-in");
@@ -275,7 +355,8 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
     log("Signed in, opening Flow");
     await page.goto(FLOW_URL, { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(6000);
-    // Flow may show its own terms/welcome dialog (tick the box, press Accept/Continue).
+    // Flow's first-visit consent pop-up first (boxes stay empty), then any other terms/welcome dialog.
+    await dismissWelcome();
     for (let i = 0; i < 6; i++) {
       if (/accounts\.google\.com/.test(page.url())) {
         const did = await handleExtraScreen(false);
@@ -298,6 +379,13 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
     fs.writeFileSync(SESS_FILE, JSON.stringify(google));
     await shot("flow-after-login");
     log("Saved " + google.length + " Google cookies to session/cookies.json");
+
+    // The project for the next runs (cookies are already saved above, so a failure here never loses the login).
+    await saveProject();
+    try {
+      const fresh = (await context.cookies()).filter((c) => /google\./.test(c.domain || ""));
+      if (fresh.some((c) => c.name === "SID" || c.name === "__Secure-1PSID")) fs.writeFileSync(SESS_FILE, JSON.stringify(fresh));
+    } catch (_) {}
   } catch (e) {
     console.error("LOGIN FAILED: " + e.message);
     console.error("Page at failure: " + pathOf());
