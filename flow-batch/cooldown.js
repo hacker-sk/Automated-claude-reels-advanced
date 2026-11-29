@@ -1,7 +1,7 @@
-// Cooldown helpers for run_flow.js.
-// After the real batch is finished and safe, Flow is switched to RANDOM settings (a different ratio and model than the wanted ones)
-// and 1-2 throwaway images are made. They are never kept. Flow is left on the random setting, so the NEXT run has to switch back to
-// the wanted settings, like a person would.
+// Cooldown / warm-up helpers for run_flow.js.
+// Before the real images, Flow gets 2-3 throwaway generations, EACH with its own random settings taken from the Flow settings panel
+// (ratio, model, thinking level, image count x1-x4). They are never kept. Afterwards run_flow.js switches Flow back to the wanted
+// settings, like a person would.
 const { resolveAspect } = require("./flow_helpers");
 
 function esc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
@@ -26,7 +26,7 @@ const PROMPTS = [
   "a hot air balloon above a field of flowers"
 ];
 
-// A random { aspect, model } that differs from the wanted ratio (always) and the wanted model (when the list allows it).
+// Old helper (kept): a random { aspect, model } that differs from the wanted ratio (always) and the wanted model (when the list allows it).
 // `tried` = picks already used, never repeated. Returns null when nothing is left.
 function chooseCooldown(opts) {
   const wantRe = looseModelRe(opts.wantModel);
@@ -41,6 +41,25 @@ function chooseCooldown(opts) {
   return pairs[Math.floor(Math.random() * pairs.length)];
 }
 
+function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+// A fully random { aspect, model, thinking, count } from the Flow settings panel. Any ratio, any model, any thinking level, any count:
+// nothing is forced to differ from the wanted settings. A combination already in `tried` is never repeated. Returns null when none is left.
+function chooseWarmup(opts) {
+  const aspects = (opts.aspects || []).map((a) => resolveAspect(a)).filter(Boolean).map((a) => a.label).filter((l, i, arr) => arr.indexOf(l) === i);
+  const models = opts.models || [];
+  const thinking = opts.thinking || [];
+  const counts = (opts.counts && opts.counts.length) ? opts.counts : [1];
+  if (!aspects.length || !models.length) return null;
+  const key = (p) => [p.aspect, p.model, p.thinking, p.count].join("|");
+  const used = new Set((opts.tried || []).map(key));
+  for (let i = 0; i < 60; i++) {
+    const p = { aspect: pick(aspects), model: pick(models), thinking: thinking.length ? pick(thinking) : null, count: pick(counts) };
+    if (!used.has(key(p))) return p;
+  }
+  return null;
+}
+
 // n different random one-line prompts.
 function pickCooldownPrompts(n) {
   const a = PROMPTS.slice();
@@ -48,4 +67,4 @@ function pickCooldownPrompts(n) {
   return a.slice(0, Math.max(1, n));
 }
 
-module.exports = { chooseCooldown, pickCooldownPrompts, looseModelRe };
+module.exports = { chooseCooldown, chooseWarmup, pickCooldownPrompts, looseModelRe };
