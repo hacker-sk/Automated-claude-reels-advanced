@@ -119,6 +119,25 @@ async function dumpChipMissing(pg, debugDir, tag) {
   } catch (e) {}
 }
 
+// Flow's composer has two modes. In Flow Agent mode the box says "Describe your goal" (greeting "Hey <name>, what do you want to create?"),
+// the sparkle switch "Flow agent" sits at its right end and there is NO model / ratio / count chip, so the prompts would go to the agent,
+// not to the image generator. This presses the "Flow agent" switch once to leave agent mode. It is only called when the chip is missing, so a
+// switch that is already off is never pressed. Never throws. Returns true when the switch was pressed.
+async function turnAgentOff(pg, note) {
+  try {
+    const tog = pg.locator('[aria-label*="flow agent" i]').first();
+    if (!(await tog.count().catch(() => 0))) { note("Flow agent switch not found"); return false; }
+    const goal = (await pg.getByPlaceholder(/describe your goal/i).count().catch(() => 0)) + (await pg.getByText(/describe your goal/i).count().catch(() => 0));
+    await tog.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    await tog.click({ timeout: 3000 });
+    note("Flow agent mode looks ON (no settings chip" + (goal ? ", 'Describe your goal' box" : "") + ") - pressed the Flow agent switch to turn it off");
+    return true;
+  } catch (e) {
+    note("Flow agent switch press failed: " + String(e && e.message).split("\n")[0].slice(0, 160));
+    return false;
+  }
+}
+
 // Sets Agent off, model, aspect ratio and image count, then CHECKS the composer chip. Never throws.
 // want = { agent, model, aspect, count }. Result.verdict: "ok" | "wrong" (chip shows other values) | "unknown" (chip unreadable).
 // Settings are only "verified" when a readable chip shows the wanted model, ratio and count; anything unreadable is "unknown".
@@ -148,6 +167,14 @@ async function applyFlowSettings(pg, want, debugDir) {
       if (clicks) note(clicks + " pop-up click(s) made");
       await pg.waitForTimeout(2000);
       res.chipBefore = await chipText(pg);
+      // Still no chip: the composer is probably in Flow Agent mode (no chip there). Turn the agent switch off and look again.
+      if (!res.chipBefore && want.agent === "off") {
+        if (await turnAgentOff(pg, note)) {
+          await pg.waitForTimeout(2500);
+          res.chipBefore = await chipText(pg);
+          if (res.chipBefore) note("agent mode is off now, the settings chip is back");
+        }
+      }
       if (!res.chipBefore) {
         await dumpChipMissing(pg, debugDir, "b");
         note("composer settings chip not found (is the Flow project open?) - see chip-missing-*.png/json in the debug folder");
