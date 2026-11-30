@@ -12,10 +12,20 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        shell: bash   # Git Bash on Windows (installed with Git for Windows)
+        shell: bash   # Git Bash on Windows (installed with Git for Windows); the first step makes sure it is Git's bash and not the WSL one
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
     steps:
+      - name: Use Git Bash (not the WSL bash) on Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # Windows has a bash.exe in System32 that is only the WSL launcher; without a Linux installed it fails with
+          # "wsl.exe --list ... exit code 1". Put Git for Windows' bash first for all later steps.
+          $git = "C:\Program Files\Git"
+          if (-not (Test-Path "$git\bin\bash.exe")) { throw "Git for Windows not found in $git - install it from git-scm.com/download/win, or change this step to the folder where Git is installed." }
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\usr\bin" -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\bin" -Encoding ascii
       - name: Check configuration
         env:
           EMAIL: ${{ secrets.FLOW_GOOGLE_EMAIL }}
