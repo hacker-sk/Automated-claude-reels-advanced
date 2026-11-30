@@ -16,20 +16,33 @@ The package carries everything the renderer needs, so no topic, script or image-
   "scenes": [{"narration": "Hindi in Devanagari", "image_prompt": "English prompt used as written"}, ...]
 }
 
-IMAGE PROMPTS. Every image_prompt is used exactly as written. Nothing is added to it: no style text, no character notes, no
+IMAGE PROMPTS (written for Cloudflare Flux-1-schnell, the main image provider; Google Flow and the other fallback providers accept
+the same prompts). Every image_prompt is used exactly as written. Nothing is added to it: no style text, no character notes, no
 other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must be enough on its own to draw its
-picture:
-  - the subjects (people, animals, objects) with their complete look: age, face, build, clothing, colours and one distinguishing
-    feature, plus expression, pose and action; show a person only when the line needs one;
-  - the environment, place and time of day, the composition and where things are placed, the framing and camera angle;
-  - the lighting, colours and mood;
-  - the complete art style wording (medium, linework, texture, palette, light), the same words in every prompt of the video;
-  - no readable text, letters, numbers, logos or watermarks.
-CONSISTENCY. When the story has a recurring character, place or object, write its full description again, in the same words, in
+picture.
+Cloudflare limits and how Flux-1-schnell reads a prompt:
+  - Hard limit 2048 characters per prompt (the renderer cuts at 2000, this file at 1900). But the model only reads about 256 tokens
+    (roughly 190 words / 1000 characters) and its first ~77 tokens (about 50 words) count the most. Everything past that is ignored,
+    so a long prompt adds no detail, it only loses its ending.
+  - LENGTH: 60 to 120 words (about 400 to 800 characters). Never more than 1000 characters.
+  - ORDER: short art style tag first, then the main subject and its action, then setting and time of day, then composition and
+    camera angle, light and mood. The most important things go in the first 50 words.
+  - One clear subject per picture, at most two people, one setting, simple composition. No crowds, no long lists of objects.
+  - Plain English, comma-separated phrases or short sentences, concrete visual words only. Show feelings through expression, pose
+    and light, not abstract words.
+  - NO negative prompts: Flux-1-schnell has no negative-prompt input, and writing "no text" or "without X" makes it draw X. Describe
+    only what should be in the picture. Avoid anything that needs writing: do not use the words text, letters, numbers, logo,
+    watermark, caption or signboard; draw signs, books, clocks, coins and similar as plain or blank surfaces.
+  - The picture sits in a square window: keep the subject centered with empty margin around it, nothing important at the edges.
+  - The art style is a SHORT style tag (medium, linework, palette, light; about 20 to 30 words), the same words in every prompt of
+    the video. Do not paste a long style paragraph.
+  - Subjects (people, animals, objects): a SHORT description with age, build, clothing, colours and one distinguishing feature
+    (about 20 to 30 words), plus expression, pose and action; show a person only when the line needs one.
+CONSISTENCY. When the story has a recurring character, place or object, write its short description again, in the same words, in
 EVERY prompt that shows it (same look, same clothing and colours, same distinguishing feature), so all images feel like one
 story and one world. When the video has no recurring subject, each prompt is simply a fresh complete picture in the same style.
 Never write "same character", "as before", "again" or refer to another image or to the script. Neighbouring prompts differ in
-subject, setting, framing and camera angle unless the story needs the same one. Use at most 1900 characters per prompt.
+subject, setting, framing and camera angle unless the story needs the same one.
 
 The mood picks the background music (only when bgm is true): one random song named <mood>_NN or neutral_NN in music_hindi/ (see music_picker.py).
 
