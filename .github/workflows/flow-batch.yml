@@ -31,8 +31,10 @@ on:
     branches: [main]
     paths:
       - "flow-batch/trigger-test.txt"
-  schedule:
-    - cron: "30 2 * * *"
+  # PAUSED 2026-11-30 (same as on main): switch it back on only after the laptop runs work. Remove the two "# " at the start of the
+  # next two lines.
+  # schedule:
+  #   - cron: "30 2 * * *"
 concurrency:
   group: flow-batch
   cancel-in-progress: false
@@ -75,10 +77,10 @@ jobs:
           npx playwright install chromium
       - name: Check that a saved login session exists
         run: |
-          # Login = the saved Flow session ONLY (made by the Flow Login Refresh workflow, which also runs on this laptop). The project is the
+          # Login = the saved Flow session ONLY (made by the Flow Manual Login or Flow Login Refresh workflow on this laptop). The project is the
           # saved project or a NEW one created by the run itself. No cookie secret and no project variable are used any more.
           if [ ! -s flow-batch/session/cookies.json ]; then
-            echo "::error::No saved Flow login session on this laptop. Run the 'Flow Login Refresh' workflow once, then run this again."
+            echo "::error::No saved Flow login session on this laptop. Run the 'Flow Manual Login' workflow once, then run this again."
             exit 1
           fi
           echo "Saved Flow session found"

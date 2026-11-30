@@ -1,0 +1,54 @@
+name: Flow Manual Login
+on:
+  workflow_dispatch:
+# Same group as flow-batch so this never runs together with a batch or the automated login (they share the browser profile folder).
+concurrency:
+  group: flow-batch
+  cancel-in-progress: false
+jobs:
+  login:
+    # One-time sign-in BY HAND on the home laptop: a browser window opens on the laptop, you sign in (and pass any Google check), and the
+    # session is saved for the batch runs. Needs the runner to be started with run.cmd in your signed-in Windows session (a Windows
+    # service has no screen), the first step below checks that.
+    runs-on: self-hosted
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows; the first step makes sure it is Git's bash and not the WSL one
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
+    steps:
+      - name: Use Git Bash (not the WSL bash) on Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          # Windows has a bash.exe in System32 that is only the WSL launcher; without a Linux installed it fails with
+          # "wsl.exe --list ... exit code 1". Put Git for Windows' bash first for all later steps.
+          $git = "C:\Program Files\Git"
+          if (-not (Test-Path "$git\bin\bash.exe")) { throw "Git for Windows not found in $git - install it from git-scm.com/download/win, or change this step to the folder where Git is installed." }
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\usr\bin" -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\bin" -Encoding ascii
+      - name: Check that a browser window can be shown (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (-not [Environment]::UserInteractive) {
+            throw "This runner is running as a Windows service, so it cannot show a browser window. Stop the service, start the runner with run.cmd while you are signed in to Windows, then run this workflow again."
+          }
+          Write-Host "Interactive session: a browser window can be shown"
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        working-directory: flow-batch
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install chromium
+      - name: Sign in by hand (a browser window opens on the laptop)
+        working-directory: flow-batch
+        env:
+          MANUAL_LOGIN_WAIT_MIN: "20"
+        run: node manual_login.js
