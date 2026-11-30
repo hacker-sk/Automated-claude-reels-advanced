@@ -44,11 +44,11 @@ Cloudflare / Flux-1-schnell limits and how the model reads a prompt:
 - Storytelling scripts: a situation, a conflict, a realization and a memorable ending
 - Show people only when the phrase needs them, otherwise objects, places, nature or symbols
 - Hindi voiceovers may run up to 3 minutes
-- Push `jobs/package.json` only when the user says so (the push starts a render and posts to Buffer). ANY change to that file starts a run, so never edit it just to fix notes or comments
+- **Standing rule: once the package is created, commit it to `jobs/package.json` right away, without waiting for approval.** The push starts a render and posts to Buffer. ANY change to that file starts a run, so never edit it just to fix notes or comments
 - Never put a half-finished package in this file: build the whole package first, then write it once
 - Do not depict Gurus or the faces of deities; use symbols, hands or light
 - CONFIRM with the user: whether `Indian Sepia Stickman Cartoon` is still the style wanted
 
 ## `_instructions` key
 
-Every new package should start with an `_instructions` key holding a short reminder (read `progress/PACKAGE_FORMAT.md` and the `pipeline/package.py` docstring, push only on the user's command). It has no effect on the render.
+Every new package should start with an `_instructions` key holding a short reminder (read `progress/PACKAGE_FORMAT.md` and the `pipeline/package.py` docstring, commit right away once the package is created). It has no effect on the render.
