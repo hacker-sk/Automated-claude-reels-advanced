@@ -1,19 +1,20 @@
-// One-time manual sign-in to Google Flow on THIS computer.
+// One-time manual sign-in to Google Flow on THIS computer, in the REAL Google Chrome (falls back to Playwright's Chromium when Chrome is not
+// installed or FLOW_BROWSER=chromium).
 //
-// Why: the automated login (login_flow.js) makes Google ask for extra checks (video selfie, phone) that a script cannot pass, and the
-// session it saves is then rejected. Copies of a Google session (cookies.json, a secret, or the profile folder opened by a NEW browser) were
-// rejected too - in every test the session only worked inside the browser that signed in. So this script now keeps THAT browser alive:
+// Why real Chrome: Flow checks every generation with reCAPTCHA. In Playwright's Chromium the images failed with "Sorry, this image failed to
+// generate" (not charged) - the known reCAPTCHA rejection - and the Google session was rejected whenever it was copied or reopened. People who
+// run Flow automation successfully attach to a genuine Chrome with a normal profile folder and a debugging port. See chrome_path.js.
 //
-//   0. CLEAN START (default, MANUAL_LOGIN_CLEAN=0 to skip): the old browser profile (flow-batch/profile) and the old session/cookies.json
-//      are deleted first, so no leftover of earlier failed logins (automated login, selfie check, rejected sessions) is carried along,
-//      like the empty browser of a GitHub run.
-//   1. It starts the Playwright Chromium like a normal browser (own process, flow-batch/profile, ZAPI Flow extension loaded) with a
-//      local debugging port, and opens Flow.
+//   1. It starts Chrome like a normal browser (own process, flow-batch/chrome-profile, local debugging port) and opens Flow.
 //   2. YOU sign in by hand and finish any check Google asks for.
-//   3. When Flow shows your projects, it saves the Google cookies (session/cookies.json) and LEAVES THE BROWSER OPEN, running on its own.
-//      Flow Batch Images (browser mode "live") attaches to that same open browser, so it uses the real, living session.
+//   3. FIRST TIME ONLY: Chrome 137+ ignores --load-extension, so this script opens the ZAPI FLOW page of the Chrome Web Store in a tab and
+//      waits until you have clicked "Add to Chrome". The extension then stays in the profile folder for good.
+//   4. When Flow shows your projects (and the extension is there) it saves the Google cookies (session/cookies.json) and LEAVES THE BROWSER
+//      OPEN, running on its own. Flow Batch Images (browser mode "live") attaches to that same browser; if it was closed or the laptop was
+//      restarted, ensure_browser.js opens Chrome again from the same profile folder.
 //
-// Do not close that browser window. A reboot or closing it ends the session: run this workflow again.
+// The profile folder is KEPT on purpose in Chrome mode (it holds the extension and the login). MANUAL_LOGIN_CLEAN=1 wipes it for a fresh start
+// (Playwright Chromium mode wipes by default, MANUAL_LOGIN_CLEAN=0 keeps it).
 // Run it from the Flow Manual Login workflow, or by hand:  cd flow-batch  &&  node manual_login.js
 const fs = require("fs");
 const path = require("path");
@@ -24,16 +25,19 @@ const { spawn } = require("child_process");
 const PW_DIR = path.join(__dirname, "pw-browsers");
 if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(PW_DIR)) process.env.PLAYWRIGHT_BROWSERS_PATH = PW_DIR;
 const { chromium } = require("playwright");
+const { findChrome, profileDir, extensionInstalled, CHROME_EXT_ID, STORE_URL } = require("./chrome_path");
 
-const PROFILE = path.join(__dirname, "profile");
+const CHROME = findChrome();
+const PROFILE = profileDir(__dirname, CHROME);
 const SESS_DIR = path.join(__dirname, "session");
 const SESS_FILE = path.join(SESS_DIR, "cookies.json");
 const EXT_DIR = path.resolve(__dirname, "extension", "zapi-flow");
 const START_URL = process.env.FLOW_START_URL || "https://flow.google.com/";
 const PORT = parseInt(process.env.MANUAL_LOGIN_PORT || "9333", 10);
 const WAIT_MIN = Math.max(1, parseInt(process.env.MANUAL_LOGIN_WAIT_MIN || "15", 10) || 15);
-const CLEAN = String(process.env.MANUAL_LOGIN_CLEAN === undefined ? "1" : process.env.MANUAL_LOGIN_CLEAN).toLowerCase() !== "0"
-  && String(process.env.MANUAL_LOGIN_CLEAN).toLowerCase() !== "false";
+// Chrome mode keeps the profile unless MANUAL_LOGIN_CLEAN=1; Chromium mode wipes unless MANUAL_LOGIN_CLEAN=0.
+const cleanVar = String(process.env.MANUAL_LOGIN_CLEAN === undefined ? "" : process.env.MANUAL_LOGIN_CLEAN).toLowerCase();
+const CLEAN = CHROME ? (cleanVar === "1" || cleanVar === "true") : !(cleanVar === "0" || cleanVar === "false");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toISOString().slice(11, 19);
@@ -58,11 +62,11 @@ async function portAnswers() {
 async function waitForBrowser(child) {
   const end = Date.now() + 40000;
   while (Date.now() < end) {
-    if (child.exitCode !== null) throw new Error("The browser closed straight away. Another Chromium may already be using the profile folder - close it (or stop any running workflow) and try again.");
+    if (child.exitCode !== null) throw new Error("The browser closed straight away. Another browser may already be using the profile folder - close it (or stop any running workflow) and try again.");
     if (await portAnswers()) return;
     await sleep(500);
   }
-  throw new Error("The browser did not open its debugging port in 40 s. Close any other Chromium that uses " + PROFILE + " and try again.");
+  throw new Error("The browser did not open its debugging port in 40 s. Close any other browser that uses " + PROFILE + " and try again.");
 }
 
 // A browser left open by an earlier manual login holds the profile folder: close it first.
@@ -78,7 +82,7 @@ async function closeOldBrowser() {
   await sleep(2000);
 }
 
-// Clean start: delete the old browser profile and the old saved cookies (retries: Windows may still hold files for a moment).
+// Clean start: delete the browser profile and the old saved cookies (retries: Windows may still hold files for a moment).
 async function wipeOldSession() {
   for (let attempt = 1; attempt <= 6; attempt++) {
     try {
@@ -87,7 +91,7 @@ async function wipeOldSession() {
       log("Clean start: the old browser profile and the old saved cookies were deleted.");
       return;
     } catch (e) {
-      if (attempt === 6) throw new Error("Could not delete the old browser profile (" + PROFILE + "): " + String((e && e.message) || e).slice(0, 120) + ". Close every Chromium window on the laptop and run again.");
+      if (attempt === 6) throw new Error("Could not delete the old browser profile (" + PROFILE + "): " + String((e && e.message) || e).slice(0, 120) + ". Close every browser window on the laptop and run again.");
       await sleep(1500);
     }
   }
@@ -105,11 +109,12 @@ function onSignedInFlowPage(urls) {
 }
 
 (async () => {
-  const exe = chromium.executablePath();
-  if (!exe || !fs.existsSync(exe)) throw new Error("Chromium not found (" + exe + "). Run once inside flow-batch:  npx playwright install chromium");
+  const exe = CHROME || chromium.executablePath();
+  if (!exe || !fs.existsSync(exe)) throw new Error("No browser found (" + exe + "). Install Google Chrome, or run once inside flow-batch:  npx playwright install chromium");
+  log(CHROME ? "Using the real Google Chrome: " + CHROME : "Google Chrome not found (or FLOW_BROWSER=chromium): using Playwright's Chromium. Flow may reject its generations (reCAPTCHA).");
   await closeOldBrowser();
   if (CLEAN) await wipeOldSession();
-  else log("Clean start skipped (MANUAL_LOGIN_CLEAN=0): the old browser profile is kept.");
+  else log("Profile folder kept (" + PROFILE + ").");
   fs.mkdirSync(PROFILE, { recursive: true });
 
   log("Opening a browser window. Sign in to Google / Flow BY HAND in it.");
@@ -123,11 +128,13 @@ function onSignedInFlowPage(urls) {
     "--no-default-browser-check",
     "--window-size=1440,1020"
   ];
-  if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) {
-    args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
-    log("ZAPI Flow extension is loaded in this browser.");
-  } else {
-    log("::warning::ZAPI Flow extension not found in " + EXT_DIR + " - the batch needs it, run the extension download step first.");
+  if (!CHROME) {
+    if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) {
+      args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
+      log("ZAPI Flow extension is loaded in this browser.");
+    } else {
+      log("::warning::ZAPI Flow extension not found in " + EXT_DIR + " - the batch needs it, run the extension download step first.");
+    }
   }
   args.push(START_URL);
 
@@ -148,6 +155,9 @@ function onSignedInFlowPage(urls) {
   const end = Date.now() + WAIT_MIN * 60000;
   let ok = false;
   let lastNote = 0;
+  let signedVerified = false;
+  let storeOpened = false;
+  let lastExtCheck = 0;
   while (Date.now() < end && !closedByUser && !childGone) {
     await sleep(3000);
     const ctx = browser.contexts()[0];
@@ -155,7 +165,7 @@ function onSignedInFlowPage(urls) {
     let cookies = [];
     try { cookies = await ctx.cookies(); } catch (e) { continue; }
     const urls = ctx.pages().map((p) => p.url());
-    if (hasLoginCookie(cookies) && onSignedInFlowPage(urls)) {
+    if (!signedVerified && hasLoginCookie(cookies) && onSignedInFlowPage(urls)) {
       // Double check in a fresh tab: a signed-out visitor is sent to the public /about page.
       await sleep(6000);
       let verified = false;
@@ -166,8 +176,31 @@ function onSignedInFlowPage(urls) {
         verified = !/^\/about/.test(new URL(t.url()).pathname) && t.url().indexOf("accounts.google.com") === -1;
         await t.close().catch(() => {});
       } catch (e) { verified = false; }
-      if (verified) { ok = true; break; }
-      log("Signed-in check not passed yet - keep going in the window.");
+      if (verified) signedVerified = true;
+      else log("Signed-in check not passed yet - keep going in the window.");
+    }
+    if (signedVerified) {
+      if (CHROME && Date.now() - lastExtCheck > 8000) {
+        lastExtCheck = Date.now();
+        if (!(await extensionInstalled(ctx, CHROME_EXT_ID))) {
+          if (!storeOpened) {
+            storeOpened = true;
+            try {
+              const sp = await ctx.newPage();
+              await sp.goto(STORE_URL, { waitUntil: "domcontentloaded", timeout: 30000 });
+            } catch (e) {}
+            log("Signed in. Now install the ZAPI FLOW extension in this Chrome window: on the Chrome Web Store tab that opened click 'Add to Chrome', then 'Add extension'. Waiting for it ...");
+          } else if (Date.now() - lastNote > 60000) {
+            lastNote = Date.now();
+            log("Waiting for the ZAPI FLOW extension to be installed (Add to Chrome) ... (" + Math.max(0, Math.round((end - Date.now()) / 60000)) + " min left)");
+          }
+          continue;
+        }
+        log("ZAPI FLOW extension is installed in this Chrome.");
+        ok = true;
+        break;
+      }
+      if (!CHROME) { ok = true; break; }
     } else if (Date.now() - lastNote > 60000) {
       lastNote = Date.now();
       log("Waiting for you to finish signing in ... (" + Math.max(0, Math.round((end - Date.now()) / 60000)) + " min left)");
@@ -178,7 +211,7 @@ function onSignedInFlowPage(urls) {
     try { const s = await browser.newBrowserCDPSession(); await s.send("Browser.close"); } catch (e) {}
     await sleep(2000);
     try { child.kill(); } catch (e) {}
-    throw new Error(closedByUser || childGone ? "The window was closed before sign-in finished. Nothing was saved." : "Time ran out before you were signed in to Flow. Nothing was saved.");
+    throw new Error(closedByUser || childGone ? "The window was closed before sign-in finished. Nothing was saved." : "Time ran out before you were signed in to Flow" + (CHROME ? " and the extension was installed" : "") + ". Nothing was saved.");
   }
 
   const ctx = browser.contexts()[0];
