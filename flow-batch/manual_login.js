@@ -4,8 +4,11 @@
 // session it saves is then rejected. Copies of a Google session (cookies.json, a secret, or the profile folder opened by a NEW browser) were
 // rejected too - in every test the session only worked inside the browser that signed in. So this script now keeps THAT browser alive:
 //
-//   1. It starts the Playwright Chromium like a normal browser (own process, same profile folder the batch uses: flow-batch/profile,
-//      ZAPI Flow extension loaded) with a local debugging port, and opens Flow.
+//   0. CLEAN START (default, MANUAL_LOGIN_CLEAN=0 to skip): the old browser profile (flow-batch/profile) and the old session/cookies.json
+//      are deleted first, so no leftover of earlier failed logins (automated login, selfie check, rejected sessions) is carried along,
+//      like the empty browser of a GitHub run.
+//   1. It starts the Playwright Chromium like a normal browser (own process, flow-batch/profile, ZAPI Flow extension loaded) with a
+//      local debugging port, and opens Flow.
 //   2. YOU sign in by hand and finish any check Google asks for.
 //   3. When Flow shows your projects, it saves the Google cookies (session/cookies.json) and LEAVES THE BROWSER OPEN, running on its own.
 //      Flow Batch Images (browser mode "live") attaches to that same open browser, so it uses the real, living session.
@@ -29,6 +32,8 @@ const EXT_DIR = path.resolve(__dirname, "extension", "zapi-flow");
 const START_URL = process.env.FLOW_START_URL || "https://flow.google.com/";
 const PORT = parseInt(process.env.MANUAL_LOGIN_PORT || "9333", 10);
 const WAIT_MIN = Math.max(1, parseInt(process.env.MANUAL_LOGIN_WAIT_MIN || "15", 10) || 15);
+const CLEAN = String(process.env.MANUAL_LOGIN_CLEAN === undefined ? "1" : process.env.MANUAL_LOGIN_CLEAN).toLowerCase() !== "0"
+  && String(process.env.MANUAL_LOGIN_CLEAN).toLowerCase() !== "false";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toISOString().slice(11, 19);
@@ -73,6 +78,21 @@ async function closeOldBrowser() {
   await sleep(2000);
 }
 
+// Clean start: delete the old browser profile and the old saved cookies (retries: Windows may still hold files for a moment).
+async function wipeOldSession() {
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      fs.rmSync(PROFILE, { recursive: true, force: true });
+      try { fs.rmSync(SESS_FILE, { force: true }); } catch (e) {}
+      log("Clean start: the old browser profile and the old saved cookies were deleted.");
+      return;
+    } catch (e) {
+      if (attempt === 6) throw new Error("Could not delete the old browser profile (" + PROFILE + "): " + String((e && e.message) || e).slice(0, 120) + ". Close every Chromium window on the laptop and run again.");
+      await sleep(1500);
+    }
+  }
+}
+
 const isGoogleCookie = (c) => /google\./.test((c && c.domain) || "");
 const hasLoginCookie = (list) => list.some((c) => (c.name === "SID" || c.name === "__Secure-1PSID") && isGoogleCookie(c));
 function onSignedInFlowPage(urls) {
@@ -87,8 +107,10 @@ function onSignedInFlowPage(urls) {
 (async () => {
   const exe = chromium.executablePath();
   if (!exe || !fs.existsSync(exe)) throw new Error("Chromium not found (" + exe + "). Run once inside flow-batch:  npx playwright install chromium");
-  fs.mkdirSync(PROFILE, { recursive: true });
   await closeOldBrowser();
+  if (CLEAN) await wipeOldSession();
+  else log("Clean start skipped (MANUAL_LOGIN_CLEAN=0): the old browser profile is kept.");
+  fs.mkdirSync(PROFILE, { recursive: true });
 
   log("Opening a browser window. Sign in to Google / Flow BY HAND in it.");
   log("If Google asks for a check (video selfie, phone, passkey), finish it. Wait until your Flow projects page is shown.");
