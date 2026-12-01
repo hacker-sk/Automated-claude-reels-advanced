@@ -18,9 +18,11 @@
 //     finds the real ZAPI extension id and sets EXT_ID (which run_flow.js already honours).
 //  2. The extension page's own security policy forbids unsafe-eval, so page.waitForFunction() on the extension tab failed. Every page that
 //     opens a chrome-extension:// address now gets Page.setBypassCSP first (only those pages - the Flow tab is left alone).
-//  3. "Open a project to continue": run_flow.js points the extension at the FIRST tab on flow.google.com. In the attached browser that is the
-//     old tab Flow Manual Login left (the projects list, no project open). The extension page now gets a second tab.query patch that picks
-//     the Flow tab that is INSIDE a project (/project/...), the newest one when there are several.
+//  3. "Open a project to continue": the extension page gets a tab.query patch that picks the Flow tab INSIDE a project.
+//  4. DIAGNOSTIC (EXT_DIAG=off to skip): 3 s after the extension page opens, it logs "EXT-DIAG" lines and writes debug/ext-diag.json:
+//     what chrome.tabs.query returns in that page, every open tab, the extension's manifest (permissions, content scripts), and the
+//     lines of the extension's own scripts that mention tabs.query / sendMessage / "Open a project". This shows how the extension
+//     decides that no project is open.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -95,6 +97,52 @@ const TAB_PICK_SOURCE = "(function(){try{" +
   "if(typeof cb==='function'){pr.then(cb);return;}return pr;};" +
   "chrome.tabs.__zpick=true;}catch(e){}})();";
 
+// DIAGNOSTIC: what the extension page sees and how the extension's own code decides "Open a project". Never throws.
+async function extensionDiagnostic(page) {
+  if ((process.env.EXT_DIAG || "").toLowerCase() === "off") return;
+  try {
+    await sleep(3000);
+    const d = await page.evaluate(async () => {
+      const out = { url: location.href, patched: !!(window.chrome && chrome.tabs && chrome.tabs.__zpick) };
+      try { out.activeQuery = (await chrome.tabs.query({ active: true, currentWindow: true })).map((t) => ({ id: t.id, url: String(t.url || "").slice(0, 110), active: t.active, windowId: t.windowId })); } catch (e) { out.activeQueryError = String(e && e.message); }
+      try { out.allTabs = (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: String(t.url || "").slice(0, 110), active: t.active, windowId: t.windowId })); } catch (e) { out.allTabsError = String(e && e.message); }
+      try { const w = await chrome.windows.getAll(); out.windows = w.map((x) => ({ id: x.id, focused: x.focused, type: x.type, state: x.state })); } catch (e) {}
+      try {
+        const m = chrome.runtime.getManifest();
+        out.manifest = { name: m.name, version: m.version, permissions: m.permissions, host_permissions: m.host_permissions, background: m.background, side_panel: m.side_panel, content_scripts: (m.content_scripts || []).map((c) => ({ matches: c.matches, js: c.js, run_at: c.run_at })) };
+      } catch (e) {}
+      // lines of the extension's own scripts that decide whether a project is open
+      const lines = [];
+      try {
+        const files = new Set();
+        const html = await (await fetch(location.href)).text();
+        for (const m of html.matchAll(/src=["']([^"']+\.js)["']/g)) files.add(new URL(m[1], location.href).href);
+        try { const bg = chrome.runtime.getManifest().background; if (bg && bg.service_worker) files.add(chrome.runtime.getURL(bg.service_worker)); } catch (e) {}
+        const RE = /tabs\.query|tabs\.sendMessage|tabs\.get\b|Open a project|open a project|project\/|getCurrent|lastFocusedWindow|onActivated|onUpdated/;
+        for (const f of files) {
+          let t = "";
+          try { t = await (await fetch(f)).text(); } catch (e) { continue; }
+          const base = f.split("/").slice(-2).join("/");
+          let found = 0;
+          for (const ln of t.split(/\n|;/)) {
+            if (RE.test(ln) && found < 14 && lines.length < 60) { lines.push(base + ": " + ln.trim().slice(0, 220)); found++; }
+          }
+        }
+        out.files = [...files].map((f) => f.split("/").slice(-2).join("/"));
+      } catch (e) { out.scanError = String(e && e.message); }
+      out.codeLines = lines;
+      return out;
+    });
+    try { fs.mkdirSync(path.join(__dirname, "debug"), { recursive: true }); fs.writeFileSync(path.join(__dirname, "debug", "ext-diag.json"), JSON.stringify(d, null, 2)); } catch (e) {}
+    console.log("EXT-DIAG patched=" + d.patched + " | active-tab query -> " + JSON.stringify(d.activeQuery || d.activeQueryError));
+    console.log("EXT-DIAG tabs -> " + JSON.stringify((d.allTabs || []).map((t) => t.id + ":" + (t.active ? "*" : "") + t.url.replace(/^https?:\/\//, "").slice(0, 60))));
+    if (d.manifest) console.log("EXT-DIAG manifest -> " + JSON.stringify(d.manifest).slice(0, 900));
+    (d.codeLines || []).slice(0, 40).forEach((l) => console.log("EXT-DIAG code | " + l));
+  } catch (e) {
+    console.log("EXT-DIAG failed:", String((e && e.message) || e).slice(0, 140));
+  }
+}
+
 // Extension pages forbid unsafe-eval, and Playwright's waitForFunction needs it. Page.setBypassCSP is switched on for a page right before
 // it goes to a chrome-extension:// address (it applies to the next navigation). The same moment the tab-pick script is registered.
 // Never throws.
@@ -105,8 +153,10 @@ function prepareExtensionPages(ctx) {
     const realGoto = page.goto.bind(page);
     let done = false;
     page.goto = async function (url, opts) {
+      let first = false;
       if (!done && /^chrome-extension:\/\//.test(String(url || ""))) {
         done = true;
+        first = true;
         try {
           const s = await ctx.newCDPSession(page);
           await s.send("Page.setBypassCSP", { enabled: true });
@@ -117,7 +167,9 @@ function prepareExtensionPages(ctx) {
           console.log("Profile session: extension page setup incomplete:", String((e && e.message) || e).slice(0, 100));
         }
       }
-      return realGoto(url, opts);
+      const res = await realGoto(url, opts);
+      if (first && !/manifest\.json/.test(String(url))) await extensionDiagnostic(page);
+      return res;
     };
   };
   ctx.pages().forEach(wrap);
