@@ -7,9 +7,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   login:
-    # One-time sign-in BY HAND on the home laptop: a browser window opens on the laptop, you sign in (and pass any Google check), and the
-    # session is saved for the batch runs. Needs the runner to be started with run.cmd in your signed-in Windows session (a Windows
-    # service has no screen), the first step below checks that.
+    # Sign-in BY HAND on the home laptop: a browser window opens on the laptop, you sign in (and pass any Google check). The browser is then
+    # LEFT OPEN on purpose (ZAPI Flow extension loaded): Flow Batch Images (browser_mode live) works inside that same signed-in browser,
+    # because every copy of the session (cookies, profile folder, secret) was rejected by Google in tests. Do not close that window; after a
+    # reboot or when it is closed, run this workflow again. Needs the runner to be started with run.cmd / the Startup script in your signed-in
+    # Windows session (a Windows service has no screen); the second step checks that.
     runs-on: self-hosted
     timeout-minutes: 30
     defaults:
@@ -42,12 +44,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Download ZAPI Flow extension (only when missing)
+        run: node flow-batch/get_extension.js
       - name: Install dependencies
         working-directory: flow-batch
         run: |
           npm install --no-audit --no-fund
           npx playwright install chromium
-      - name: Sign in by hand (a browser window opens on the laptop)
+      - name: Sign in by hand (a browser window opens on the laptop and stays open)
         working-directory: flow-batch
         env:
           MANUAL_LOGIN_WAIT_MIN: "20"
