@@ -18,11 +18,13 @@
 //     finds the real ZAPI extension id and sets EXT_ID (which run_flow.js already honours).
 //  2. The extension page's own security policy forbids unsafe-eval, so page.waitForFunction() on the extension tab failed. Every page that
 //     opens a chrome-extension:// address now gets Page.setBypassCSP first (only those pages - the Flow tab is left alone).
-//  3. "Open a project to continue": the extension page gets a tab.query patch that picks the Flow tab INSIDE a project.
-//  4. DIAGNOSTIC (EXT_DIAG=off to skip): 3 s after the extension page opens, it logs "EXT-DIAG" lines and writes debug/ext-diag.json:
-//     what chrome.tabs.query returns in that page, every open tab, the extension's manifest (permissions, content scripts), and the
-//     lines of the extension's own scripts that mention tabs.query / sendMessage / "Open a project". This shows how the extension
-//     decides that no project is open.
+//  3. "Open a project to continue" (the real cause, found with the EXT-DIAG lines): run_flow.js makes the extension page use the FIRST tab
+//     on flow.google.com. The attached browser still held the old tab of Flow Manual Login (projects list, no project) plus about ten
+//     Flow / extension tabs that earlier FAILED runs left behind (a failed run exits without closing its tabs). So the extension looked at
+//     a tab with no project. Right before the extension page opens, every Flow tab and extension tab that THIS run did not create is now
+//     closed (FLOW_KEEP_OLD_TABS=1 keeps them). The batch's own project tab is then the only Flow tab. The signed-in browser itself stays.
+//  4. DIAGNOSTIC (EXT_DIAG=off to skip): 3 s after the extension page opens, "EXT-DIAG" lines and debug/ext-diag.json show what the
+//     extension page sees (tabs, manifest, parts of its code).
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -85,7 +87,7 @@ async function sendDownloadFolder(browser, dlDir) {
 }
 
 // Runs in the extension page before its own scripts. "The active tab of this window" (what the side panel asks for) becomes the Flow tab
-// that is inside a project; with several, the newest. Without one, the first Flow tab (as run_flow.js already does).
+// that is inside a project; with several, the newest. (Extra safety only: the stale tabs are closed anyway.)
 const TAB_PICK_SOURCE = "(function(){try{" +
   "if(!(window.chrome&&chrome.tabs&&chrome.tabs.query)||chrome.tabs.__zpick)return;" +
   "var orig=chrome.tabs.query.bind(chrome.tabs);" +
@@ -97,7 +99,7 @@ const TAB_PICK_SOURCE = "(function(){try{" +
   "if(typeof cb==='function'){pr.then(cb);return;}return pr;};" +
   "chrome.tabs.__zpick=true;}catch(e){}})();";
 
-// DIAGNOSTIC: what the extension page sees and how the extension's own code decides "Open a project". Never throws.
+// DIAGNOSTIC: what the extension page sees. Never throws.
 async function extensionDiagnostic(page) {
   if ((process.env.EXT_DIAG || "").toLowerCase() === "off") return;
   try {
@@ -106,47 +108,42 @@ async function extensionDiagnostic(page) {
       const out = { url: location.href, patched: !!(window.chrome && chrome.tabs && chrome.tabs.__zpick) };
       try { out.activeQuery = (await chrome.tabs.query({ active: true, currentWindow: true })).map((t) => ({ id: t.id, url: String(t.url || "").slice(0, 110), active: t.active, windowId: t.windowId })); } catch (e) { out.activeQueryError = String(e && e.message); }
       try { out.allTabs = (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: String(t.url || "").slice(0, 110), active: t.active, windowId: t.windowId })); } catch (e) { out.allTabsError = String(e && e.message); }
-      try { const w = await chrome.windows.getAll(); out.windows = w.map((x) => ({ id: x.id, focused: x.focused, type: x.type, state: x.state })); } catch (e) {}
       try {
         const m = chrome.runtime.getManifest();
         out.manifest = { name: m.name, version: m.version, permissions: m.permissions, host_permissions: m.host_permissions, background: m.background, side_panel: m.side_panel, content_scripts: (m.content_scripts || []).map((c) => ({ matches: c.matches, js: c.js, run_at: c.run_at })) };
       } catch (e) {}
-      // lines of the extension's own scripts that decide whether a project is open
-      const lines = [];
-      try {
-        const files = new Set();
-        const html = await (await fetch(location.href)).text();
-        for (const m of html.matchAll(/src=["']([^"']+\.js)["']/g)) files.add(new URL(m[1], location.href).href);
-        try { const bg = chrome.runtime.getManifest().background; if (bg && bg.service_worker) files.add(chrome.runtime.getURL(bg.service_worker)); } catch (e) {}
-        const RE = /tabs\.query|tabs\.sendMessage|tabs\.get\b|Open a project|open a project|project\/|getCurrent|lastFocusedWindow|onActivated|onUpdated/;
-        for (const f of files) {
-          let t = "";
-          try { t = await (await fetch(f)).text(); } catch (e) { continue; }
-          const base = f.split("/").slice(-2).join("/");
-          let found = 0;
-          for (const ln of t.split(/\n|;/)) {
-            if (RE.test(ln) && found < 14 && lines.length < 60) { lines.push(base + ": " + ln.trim().slice(0, 220)); found++; }
-          }
-        }
-        out.files = [...files].map((f) => f.split("/").slice(-2).join("/"));
-      } catch (e) { out.scanError = String(e && e.message); }
-      out.codeLines = lines;
       return out;
     });
     try { fs.mkdirSync(path.join(__dirname, "debug"), { recursive: true }); fs.writeFileSync(path.join(__dirname, "debug", "ext-diag.json"), JSON.stringify(d, null, 2)); } catch (e) {}
-    console.log("EXT-DIAG patched=" + d.patched + " | active-tab query -> " + JSON.stringify(d.activeQuery || d.activeQueryError));
+    console.log("EXT-DIAG active-tab query -> " + JSON.stringify(d.activeQuery || d.activeQueryError));
     console.log("EXT-DIAG tabs -> " + JSON.stringify((d.allTabs || []).map((t) => t.id + ":" + (t.active ? "*" : "") + t.url.replace(/^https?:\/\//, "").slice(0, 60))));
-    if (d.manifest) console.log("EXT-DIAG manifest -> " + JSON.stringify(d.manifest).slice(0, 900));
-    (d.codeLines || []).slice(0, 40).forEach((l) => console.log("EXT-DIAG code | " + l));
   } catch (e) {
     console.log("EXT-DIAG failed:", String((e && e.message) || e).slice(0, 140));
   }
 }
 
+// Closes every Flow tab and extension tab that THIS run did not create (the old Flow Manual Login tab and the tabs earlier failed runs left
+// behind), so that "the first Flow tab" - which is what run_flow.js hands the extension - is the batch's own project tab.
+async function closeStaleTabs(ctx, created, keep) {
+  if ((process.env.FLOW_KEEP_OLD_TABS || "") === "1") return;
+  let n = 0;
+  for (const p of ctx.pages()) {
+    if (p === keep || created.has(p)) continue;
+    let u = "";
+    try { u = p.url(); } catch (e) { continue; }
+    if (/^https:\/\/(flow\.google\.com|labs\.google\/fx)/.test(u) || /^chrome-extension:\/\//.test(u)) {
+      try { await p.close({ runBeforeUnload: false }); n++; } catch (e) {}
+    }
+  }
+  console.log("Profile session: closed " + n + " old Flow/extension tab(s) so the extension sees only this run's Flow project tab");
+  await sleep(800);
+}
+
 // Extension pages forbid unsafe-eval, and Playwright's waitForFunction needs it. Page.setBypassCSP is switched on for a page right before
-// it goes to a chrome-extension:// address (it applies to the next navigation). The same moment the tab-pick script is registered.
+// it goes to a chrome-extension:// address (it applies to the next navigation). At the same moment the stale tabs are closed.
 // Never throws.
 function prepareExtensionPages(ctx) {
+  const created = new Set(); // pages this run opened (run_flow.js: the Flow tab and the extension tab)
   const wrap = (page) => {
     if (page.__cspWrapped) return;
     page.__cspWrapped = true;
@@ -156,19 +153,19 @@ function prepareExtensionPages(ctx) {
       let first = false;
       if (!done && /^chrome-extension:\/\//.test(String(url || ""))) {
         done = true;
-        first = true;
+        first = !/manifest\.json/.test(String(url));
         try {
+          if (first) await closeStaleTabs(ctx, created, page);
           const s = await ctx.newCDPSession(page);
           await s.send("Page.setBypassCSP", { enabled: true });
           console.log("Profile session: extension page opened with the CSP bypass (needed for waitForFunction)");
           await s.send("Page.addScriptToEvaluateOnNewDocument", { source: TAB_PICK_SOURCE });
-          console.log("Profile session: extension page will use the Flow tab that is inside a project");
         } catch (e) {
           console.log("Profile session: extension page setup incomplete:", String((e && e.message) || e).slice(0, 100));
         }
       }
       const res = await realGoto(url, opts);
-      if (first && !/manifest\.json/.test(String(url))) await extensionDiagnostic(page);
+      if (first) await extensionDiagnostic(page);
       return res;
     };
   };
@@ -176,6 +173,7 @@ function prepareExtensionPages(ctx) {
   const realNewPage = ctx.newPage.bind(ctx);
   ctx.newPage = async function (...a) {
     const p = await realNewPage(...a);
+    created.add(p);
     wrap(p);
     return p;
   };
