@@ -102,6 +102,9 @@ jobs:
           FLOW_COUNT: ${{ inputs.count }}
           FLOW_MODEL: ${{ inputs.model }}
           FLOW_LAUNCH: ${{ inputs.browser_mode || 'live' }}
+          # The address Flow opens at today (the same one Flow Manual Login signs in at, and the one a phone opens). config.json still has the
+          # old labs.google/fx/tools/flow address, which only redirects here.
+          FLOW_URL: https://flow.google.com/
           # Time budget of the script for the up-to-5 unusual-activity retries (the job cap is 180 minutes).
           FLOW_STEP_LIMIT_MIN: "120"
           # Only used by browser_mode playwright / plain (a copy of the cookies; Google rejected such copies in tests).
