@@ -27,6 +27,13 @@ on:
       model:
         description: Flow image model (name as shown in Flow, partial is fine)
         default: Nano Banana Lite
+      browser_mode:
+        description: "How the browser is started. playwright = normal batch browser; plain = started like Flow Manual Login (use it when the run ends on flow.google.com/about)"
+        type: choice
+        default: playwright
+        options:
+          - playwright
+          - plain
   push:
     branches: [main]
     paths:
@@ -94,17 +101,17 @@ jobs:
           FLOW_ASPECT: ${{ inputs.aspect }}
           FLOW_COUNT: ${{ inputs.count }}
           FLOW_MODEL: ${{ inputs.model }}
+          FLOW_LAUNCH: ${{ inputs.browser_mode || 'playwright' }}
           # Time budget of the script for the up-to-5 unusual-activity retries (the job cap is 180 minutes).
           FLOW_STEP_LIMIT_MIN: "120"
           # Cookies of the Flow Manual Login, copied from its "flow-cookies-secret" artifact into this repo secret. When the secret is empty
-          # the cookies of session/cookies.json on the laptop are used instead (see use_profile_session.js).
+          # the cookies of session/cookies.json on the laptop are used instead (see use_profile_session.js). Last resort only.
           FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
           # run_flow.js also scans (and empties) <home>/Downloads for images. On a personal laptop that would be YOUR Downloads folder,
           # so for this step only the home folder is a private empty folder inside the runner folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        # use_profile_session.js: browser profile first, then the cookies (secret or cookies.json); no automation switch.
-        # Set FLOW_USE_PROFILE=off or FLOW_STEALTH=off in the env above to get the old behaviour back.
+        # use_profile_session.js: browser profile first, then the cookies; browser started without the automation switch (or "plain").
         run: node -r ./use_profile_session.js run_flow.js
       - name: Upload valid images to Google Drive
         if: always()
