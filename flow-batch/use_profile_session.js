@@ -1,24 +1,16 @@
 // Preloaded with:  node -r ./use_profile_session.js run_flow.js
 //
-// WHY THE BATCH WAS SIGNED OUT (found from the logs + Google's own notes on session binding):
-//   Flow Manual Login signs in inside a plain browser (started like a normal Chromium, no automation) and that works. Google's account
-//   cookies are tied to the browser that signed in (Chrome "Device Bound Session Credentials"; copied cookies stop working after minutes),
-//   so a COPY of the cookies (cookies.json or a secret) is rejected, and the batch's own automation-controlled browser was rejected too.
-//   The most reliable way is therefore: the batch uses the SAME signed-in browser profile and starts the browser the SAME way.
+// WHAT THE LOGS SHOWED: the Google session only works inside the browser that signed in. Every copy was rejected right after a good manual
+// login: the saved cookies.json, a cookie secret, and the profile folder opened by a NEW browser (the profile held SID and __Secure-1PSIDTS,
+// Google still sent the run to the sign-in page or to flow.google.com/about). So the most reliable way is to NOT start a new browser:
 //
-// Login order for the batch:
-//   1. "saved-session" attempt: the first clearCookies() / addCookies() of the browser context are skipped, so Flow opens with the browser
-//      profile's own session exactly as the manual sign-in left it.
-//   2. "FLOW_COOKIES_B64" attempt (only when step 1 did not reach the project): the cookies are injected (secret FLOW_COOKIES_B64 when it
-//      is set, else session/cookies.json gzipped here). Expect this to fail for Google sessions; it is only a last resort.
-//
-// Browser start (FLOW_LAUNCH):
-//   playwright (default) : Playwright starts the browser, WITHOUT the "--enable-automation" switch, with AutomationControlled off, and with
-//                          the real Windows home folder (the workflow replaces HOME/USERPROFILE for the Downloads scan only, the browser
-//                          must not see that).
-//   plain                : this file starts the browser exactly like manual_login.js (own process, debugging port, same profile), connects
-//                          to it over CDP, and downloads are saved by the browser itself into flow-batch/downloads (the extension names
-//                          them, like in a normal Chrome). Use it when "playwright" still ends on /about.
+// FLOW_LAUNCH (set by the workflow input "browser_mode"):
+//   live       : (default of the workflow) attach over CDP to the browser that Flow Manual Login left open (port 9333, extension loaded,
+//                signed in, same profile). No cookies are copied or cleared; the batch opens its own tabs in that browser and closes them
+//                again when it ends, the browser itself stays open.
+//   playwright : Playwright starts a new browser (no automation switch, real Windows home folder). Then the profile session is tried
+//                first and the cookies (secret FLOW_COOKIES_B64, else session/cookies.json) second.
+//   plain      : like playwright, but the browser is started like manual_login.js (own process, CDP) and saves downloads itself.
 // FLOW_STEALTH=off : leave the Playwright launch options alone.   FLOW_USE_PROFILE=off : switch this whole file off.
 const fs = require("fs");
 const os = require("os");
@@ -29,6 +21,7 @@ const { spawn } = require("child_process");
 const { chromium } = require("playwright");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MODE = (process.env.FLOW_LAUNCH || "playwright").toLowerCase();
 
 function getJson(url) {
   return new Promise((resolve, reject) => {
@@ -69,7 +62,38 @@ function setDownloadPrefs(profileDir, dlDir) {
   }
 }
 
-// Starts the browser like manual_login.js does and returns its default context (connected over CDP).
+async function sendDownloadFolder(browser, dlDir) {
+  try {
+    fs.mkdirSync(dlDir, { recursive: true });
+    const s = await browser.newBrowserCDPSession();
+    await s.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dlDir });
+  } catch (e) {
+    console.log("Profile session: download folder not set over CDP:", String((e && e.message) || e).slice(0, 100));
+  }
+}
+
+// LIVE: attach to the browser Flow Manual Login left open.
+async function liveAttach() {
+  const port = parseInt(process.env.FLOW_LIVE_PORT || "9333", 10);
+  try { await getJson("http://127.0.0.1:" + port + "/json/version"); }
+  catch (e) { throw new Error("No signed-in browser is open on this laptop (port " + port + "). Run the 'Flow Manual Login' workflow, sign in, and leave that browser window open - then run this again."); }
+  const browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
+  let ctx = browser.contexts()[0];
+  for (let i = 0; !ctx && i < 20; i++) { await sleep(500); ctx = browser.contexts()[0]; }
+  if (!ctx) throw new Error("The open browser has no default context.");
+  const original = new Set(ctx.pages());
+  const dlDir = path.join(__dirname, "downloads");
+  await sendDownloadFolder(browser, dlDir);
+  ctx.close = async function () {
+    // Close only the tabs this run opened; the signed-in browser and its first tab stay.
+    for (const p of ctx.pages()) { if (!original.has(p)) { try { await p.close(); } catch (e) {} } }
+    try { await browser.close(); } catch (e) {}
+  };
+  console.log("Profile session: attached to the signed-in browser that Flow Manual Login left open (port " + port + "); downloads go to " + dlDir);
+  return ctx;
+}
+
+// PLAIN: start the browser like manual_login.js does and connect to it.
 async function plainLaunch(userDataDir, options) {
   const exe = chromium.executablePath();
   if (!exe || !fs.existsSync(exe)) throw new Error("Chromium not found (" + exe + "). Run once inside flow-batch:  npx playwright install chromium");
@@ -99,13 +123,7 @@ async function plainLaunch(userDataDir, options) {
   let ctx = browser.contexts()[0];
   for (let i = 0; !ctx && i < 20; i++) { await sleep(500); ctx = browser.contexts()[0]; }
   if (!ctx) throw new Error("The browser has no default context.");
-  // Downloads are saved by the browser itself (names chosen by the ZAPI Flow extension), straight into flow-batch/downloads.
-  try {
-    const s = await browser.newBrowserCDPSession();
-    await s.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dlDir });
-  } catch (e) {
-    console.log("Profile session: download folder not set over CDP:", String((e && e.message) || e).slice(0, 100));
-  }
+  await sendDownloadFolder(browser, dlDir);
   ctx.close = async function () {
     try { const s = await browser.newBrowserCDPSession(); await s.send("Browser.close"); } catch (e) {}
     for (let i = 0; i < 20 && child.exitCode === null; i++) await sleep(500);
@@ -116,9 +134,11 @@ async function plainLaunch(userDataDir, options) {
 }
 
 if ((process.env.FLOW_USE_PROFILE || "").toLowerCase() !== "off") {
-  // Step 2 (last resort): the cookies, unless the FLOW_COOKIES_B64 secret already provides them.
+  // Cookies for a second attempt: only when a NEW browser is started (never in live mode, where no cookie is touched).
   try {
-    if ((process.env.FLOW_COOKIES_B64 || "").trim()) {
+    if (MODE === "live") {
+      delete process.env.FLOW_COOKIES_B64;
+    } else if ((process.env.FLOW_COOKIES_B64 || "").trim()) {
       console.log("Profile session: using the FLOW_COOKIES_B64 secret as the second attempt");
     } else {
       const list = JSON.parse(fs.readFileSync(path.join(__dirname, "session", "cookies.json"), "utf8"));
@@ -131,12 +151,13 @@ if ((process.env.FLOW_USE_PROFILE || "").toLowerCase() !== "off") {
     console.log("Profile session: no cookies available for the second attempt:", String((e && e.message) || e).slice(0, 120));
   }
 
-  const MODE = (process.env.FLOW_LAUNCH || "playwright").toLowerCase();
   const original = chromium.launchPersistentContext.bind(chromium);
   chromium.launchPersistentContext = async function (userDataDir, options, ...rest) {
     let opts = options || {};
     let ctx;
-    if (MODE === "plain") {
+    if (MODE === "live") {
+      ctx = await liveAttach();
+    } else if (MODE === "plain") {
       ctx = await plainLaunch(userDataDir, opts);
     } else {
       if ((process.env.FLOW_STEALTH || "").toLowerCase() !== "off") {
@@ -152,18 +173,19 @@ if ((process.env.FLOW_USE_PROFILE || "").toLowerCase() !== "off") {
     try {
       const cs = (await ctx.cookies()).filter((c) => /google\./.test(c.domain || ""));
       const names = new Set(cs.map((c) => c.name));
-      console.log("Profile session: the browser profile holds " + cs.length + " Google cookies | has SID: " + (names.has("SID") || names.has("__Secure-1PSID")) + " | has __Secure-1PSIDTS: " + names.has("__Secure-1PSIDTS"));
+      console.log("Profile session: the browser holds " + cs.length + " Google cookies | has SID: " + (names.has("SID") || names.has("__Secure-1PSID")) + " | has __Secure-1PSIDTS: " + names.has("__Secure-1PSIDTS"));
     } catch (e) {
-      console.log("Profile session: could not read the profile cookies:", String((e && e.message) || e).slice(0, 100));
+      console.log("Profile session: could not read the browser cookies:", String((e && e.message) || e).slice(0, 100));
     }
     const realClear = ctx.clearCookies.bind(ctx);
     const realAdd = ctx.addCookies.bind(ctx);
-    let skipClear = 1;
-    let skipAdd = 1;
+    // live: never touch the cookies of the signed-in browser. Otherwise only the first attempt is left alone.
+    let skipClear = MODE === "live" ? Infinity : 1;
+    let skipAdd = MODE === "live" ? Infinity : 1;
     ctx.clearCookies = async function (...a) {
       if (skipClear > 0) {
         skipClear -= 1;
-        console.log("Profile session: first attempt uses the cookies of the browser profile (clearCookies skipped)");
+        console.log("Profile session: cookies of the signed-in browser kept (clearCookies skipped)");
         return;
       }
       return realClear(...a);
@@ -171,7 +193,7 @@ if ((process.env.FLOW_USE_PROFILE || "").toLowerCase() !== "off") {
     ctx.addCookies = async function (...a) {
       if (skipAdd > 0) {
         skipAdd -= 1;
-        console.log("Profile session: first attempt does not inject cookies (addCookies skipped)");
+        console.log("Profile session: no cookies injected (addCookies skipped)");
         return;
       }
       console.log("Profile session: second attempt injects the cookies");
@@ -179,5 +201,5 @@ if ((process.env.FLOW_USE_PROFILE || "").toLowerCase() !== "off") {
     };
     return ctx;
   };
-  console.log("Profile session mode on | browser start: " + MODE + " (FLOW_LAUNCH=plain|playwright, FLOW_USE_PROFILE=off to disable)");
+  console.log("Profile session mode on | browser start: " + MODE + " (FLOW_LAUNCH=live|plain|playwright, FLOW_USE_PROFILE=off to disable)");
 }
