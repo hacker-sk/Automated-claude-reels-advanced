@@ -7,8 +7,17 @@
 // It uses the REAL Google Chrome when it is installed (flow-batch/chrome-profile, ZAPI FLOW installed once from the Chrome Web Store by
 // Flow Manual Login), otherwise Playwright's Chromium (flow-batch/profile, extension loaded from the folder). See chrome_path.js for why.
 //
+// BACKGROUND MODE (FLOW_WINDOW, workflow input "window_mode", default hidden):
+//   hidden  : the real Chrome is (re)started with its window placed far outside every monitor, so you never see it and can use the laptop
+//             and your own Chrome normally. It is NOT headless (Flow's reCAPTCHA rejects headless and Playwright's Chromium) and NOT
+//             minimized (Chrome stops painting minimized windows). Windows reports an off-screen window as "occluded" and Chrome then
+//             throttles it, so these switches are also passed: CalculateNativeWinOcclusion off, --disable-backgrounding-occluded-windows,
+//             --disable-renderer-backgrounding, --disable-background-timer-throttling. They only work at browser start, so an already open
+//             browser is closed (normally, the profile is saved) and started again with them.
+//   visible : the old behaviour - an already open browser is reused as it is and a new one opens in a normal window (use it to watch a run).
+//
 // Steps (the log says which one worked):
-//   1. Port 9333 answers  -> the browser is already open. Nothing is started.
+//   1. Port 9333 answers  -> (visible) the browser is already open, nothing is started. (hidden) it is closed and started again below.
 //   2. Otherwise start it like manual_login.js does (own process, detached, saved profile).
 //   3. Check that Flow opens your projects page and not the public /about page.
 //   4. If it is signed out: put the cookies saved at the last login (session/cookies.json) back into the browser (session-only cookies get
@@ -17,7 +26,8 @@
 //   Chrome mode also checks that the ZAPI FLOW extension is installed, and tells the later steps its id (EXT_ID, through GITHUB_ENV).
 //   When it is signed in, the cookies are saved again to session/cookies.json (newest copy) and the browser is LEFT OPEN.
 //
-// NOT proven on this laptop yet. If step 4 and 5 happen after every reboot, the session cannot survive a restart.
+// NOT proven on this laptop yet. If step 4 and 5 happen after every reboot, the session cannot survive a restart. If Chrome ignores the
+// off-screen position the window simply shows up on screen (the log says so) - the batch still works, it is only visible.
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
@@ -34,6 +44,15 @@ const PROFILE = profileDir(__dirname, CHROME);
 const SESS_FILE = path.join(__dirname, "session", "cookies.json");
 const EXT_DIR = path.resolve(__dirname, "extension", "zapi-flow");
 const START_URL = "https://flow.google.com/";
+const HIDDEN = (process.env.FLOW_WINDOW || "hidden").toLowerCase() !== "visible";
+const OFF = -12000; // far outside every monitor (not -32000: Windows uses that position for minimized windows)
+const BG_FLAGS = [
+  "--disable-features=CalculateNativeWinOcclusion",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-renderer-backgrounding",
+  "--disable-background-timer-throttling",
+  "--window-position=" + OFF + "," + OFF
+];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (m) => console.log(new Date().toISOString().slice(11, 19) + " " + m);
@@ -96,17 +115,49 @@ async function closeBrowser(browser) {
   try { const s = await browser.newBrowserCDPSession(); await s.send("Browser.close"); } catch (e) {}
 }
 
+// Moves the browser window far outside every monitor over CDP (the start switch --window-position can be corrected by Chrome).
+async function moveOffscreen(ctx) {
+  try {
+    const page = ctx.pages()[0];
+    if (!page) { log("No tab to take the window from - window position left as it is."); return; }
+    const s = await ctx.newCDPSession(page);
+    const { windowId } = await s.send("Browser.getWindowForTarget");
+    await s.send("Browser.setWindowBounds", { windowId, bounds: { left: OFF, top: OFF, width: 1440, height: 1020, windowState: "normal" } });
+    const got = await s.send("Browser.getWindowBounds", { windowId });
+    const b = got && got.bounds ? got.bounds : {};
+    log("Window position now (" + b.left + ", " + b.top + ") " + (b.left <= -5000 ? "- off-screen, you will not see it." : "- Chrome kept it on screen (it works, it is just visible)."));
+  } catch (e) {
+    log("Could not move the window off-screen (" + String((e && e.message) || e).slice(0, 100) + ") - it stays where it opened.");
+  }
+}
+
 (async () => {
   log(CHROME ? "Browser: the real Google Chrome (" + CHROME + "), profile " + PROFILE : "Browser: Playwright's Chromium (Google Chrome not found or FLOW_BROWSER=chromium), profile " + PROFILE);
+  log("Window mode: " + (HIDDEN ? "hidden (off-screen, background flags on)" : "visible"));
   let started = false;
-  if (await portAnswers()) {
+  let open = await portAnswers();
+  if (open && HIDDEN) {
+    // The background switches only work when the browser starts, so a browser opened without them (for example by Flow Manual Login) is
+    // closed the normal way (the profile is saved) and started again below.
+    log("A browser is already open. Closing it once and starting it again with the background switches ...");
+    try {
+      const b = await chromium.connectOverCDP("http://127.0.0.1:" + PORT);
+      await closeBrowser(b);
+    } catch (e) {}
+    for (let i = 0; i < 40 && (await portAnswers()); i++) await sleep(500);
+    if (await portAnswers()) throw new Error("Could not close the browser that is already open on port " + PORT + ". Close its window by hand and run again (or use window_mode = visible).");
+    await sleep(2500); // let Chrome release the profile folder
+    open = false;
+  }
+  if (open) {
     log("The signed-in browser is already open (port " + PORT + ").");
   } else {
     if (!fs.existsSync(path.join(PROFILE, "Default"))) throw new Error("No saved browser profile on this laptop (" + PROFILE + "). Run the 'Flow Manual Login' workflow once and sign in.");
     const exe = CHROME || chromium.executablePath();
     if (!exe || !fs.existsSync(exe)) throw new Error("Browser not found (" + exe + "). Install Google Chrome, or run once inside flow-batch:  npx playwright install chromium");
-    log("No browser is open (reboot or closed window): starting it again from the saved profile.");
+    log("No browser is open (reboot, closed window or restart for hidden mode): starting it again from the saved profile.");
     const args = ["--user-data-dir=" + PROFILE, "--remote-debugging-port=" + PORT, "--no-first-run", "--no-default-browser-check", "--window-size=1440,1020"];
+    if (HIDDEN) args.push(...BG_FLAGS);
     if (!CHROME) {
       if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
       else log("::warning::ZAPI Flow extension not found in " + EXT_DIR);
@@ -133,6 +184,7 @@ async function closeBrowser(browser) {
   for (let i = 0; !ctx && i < 20; i++) { await sleep(500); ctx = browser.contexts()[0]; }
   if (!ctx) throw new Error("The browser has no default context.");
   await sleep(3000);
+  if (HIDDEN) await moveOffscreen(ctx);
 
   let ok = await signedIn(ctx);
   if (ok) {
