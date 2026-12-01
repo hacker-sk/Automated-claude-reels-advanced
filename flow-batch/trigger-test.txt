@@ -1,1 +1,1 @@
-Test run requested 2026-11-16 19:45 IST: 5 doodle prompts (prompts/doodle5.txt), Nano Banana Lite, portrait 9:16, x1, to verify the reliability changes (whole-queue completion, status, over-generation, original ZAPI FLOW file names). Editing this file starts one Flow Batch run.
+Run requested 2026-12-01: 5 stickman prompts (prompts/stickman5.json), Nano Banana Lite, portrait 9:16, x1, live mode. Editing this file starts one Flow Batch run on laptop-runner.
