@@ -16,9 +16,11 @@
 // CHANGES (Dec 1, live/plain mode):
 //  1. The extension id: run_flow.js took it from the FIRST service worker, which in an attached browser was YouTube's. liveAttach() now
 //     finds the real ZAPI extension id and sets EXT_ID (which run_flow.js already honours).
-//  2. The extension page's own security policy forbids unsafe-eval, so page.waitForFunction() on the extension tab failed ("Refused to
-//     evaluate a string as JavaScript") and the run reported "Start button stayed disabled". Every page that opens a chrome-extension://
-//     address now gets Page.setBypassCSP first (only those pages - the Flow tab is left alone).
+//  2. The extension page's own security policy forbids unsafe-eval, so page.waitForFunction() on the extension tab failed. Every page that
+//     opens a chrome-extension:// address now gets Page.setBypassCSP first (only those pages - the Flow tab is left alone).
+//  3. "Open a project to continue": run_flow.js points the extension at the FIRST tab on flow.google.com. In the attached browser that is the
+//     old tab Flow Manual Login left (the projects list, no project open). The extension page now gets a second tab.query patch that picks
+//     the Flow tab that is INSIDE a project (/project/...), the newest one when there are several.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -80,9 +82,23 @@ async function sendDownloadFolder(browser, dlDir) {
   }
 }
 
+// Runs in the extension page before its own scripts. "The active tab of this window" (what the side panel asks for) becomes the Flow tab
+// that is inside a project; with several, the newest. Without one, the first Flow tab (as run_flow.js already does).
+const TAB_PICK_SOURCE = "(function(){try{" +
+  "if(!(window.chrome&&chrome.tabs&&chrome.tabs.query)||chrome.tabs.__zpick)return;" +
+  "var orig=chrome.tabs.query.bind(chrome.tabs);" +
+  "var pick=function(r){var p=r.filter(function(t){return /\\/project\\//.test(t.url||'');});" +
+  "if(!p.length)return r.slice(0,1);p.sort(function(a,b){return b.id-a.id;});return p.slice(0,1);};" +
+  "chrome.tabs.query=function(q,cb){var w=q&&q.active&&q.currentWindow;" +
+  "var qq=w?{url:['https://labs.google/fx/*','https://flow.google.com/*']}:q;" +
+  "var pr=orig(qq).then(function(r){return w?pick(r):r;});" +
+  "if(typeof cb==='function'){pr.then(cb);return;}return pr;};" +
+  "chrome.tabs.__zpick=true;}catch(e){}})();";
+
 // Extension pages forbid unsafe-eval, and Playwright's waitForFunction needs it. Page.setBypassCSP is switched on for a page right before
-// it goes to a chrome-extension:// address (it applies to the next navigation). Never throws.
-function allowEvalOnExtensionPages(ctx) {
+// it goes to a chrome-extension:// address (it applies to the next navigation). The same moment the tab-pick script is registered.
+// Never throws.
+function prepareExtensionPages(ctx) {
   const wrap = (page) => {
     if (page.__cspWrapped) return;
     page.__cspWrapped = true;
@@ -95,8 +111,10 @@ function allowEvalOnExtensionPages(ctx) {
           const s = await ctx.newCDPSession(page);
           await s.send("Page.setBypassCSP", { enabled: true });
           console.log("Profile session: extension page opened with the CSP bypass (needed for waitForFunction)");
+          await s.send("Page.addScriptToEvaluateOnNewDocument", { source: TAB_PICK_SOURCE });
+          console.log("Profile session: extension page will use the Flow tab that is inside a project");
         } catch (e) {
-          console.log("Profile session: CSP bypass not set:", String((e && e.message) || e).slice(0, 100));
+          console.log("Profile session: extension page setup incomplete:", String((e && e.message) || e).slice(0, 100));
         }
       }
       return realGoto(url, opts);
@@ -192,7 +210,7 @@ async function liveAttach() {
   } catch (e) {
     console.log("Profile session: extension id search failed:", String((e && e.message) || e).slice(0, 120));
   }
-  allowEvalOnExtensionPages(ctx);
+  prepareExtensionPages(ctx);
   return ctx;
 }
 
@@ -237,7 +255,7 @@ async function plainLaunch(userDataDir, options) {
     const found = await findExtensionId(port, browser, ctx);
     if (found) { process.env.EXT_ID = found.id; console.log("Profile session: ZAPI Flow extension id " + found.id + " (from " + found.how + ")"); }
   } catch (e) {}
-  allowEvalOnExtensionPages(ctx);
+  prepareExtensionPages(ctx);
   return ctx;
 }
 
