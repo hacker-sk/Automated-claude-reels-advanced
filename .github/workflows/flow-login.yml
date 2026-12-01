@@ -1,31 +1,15 @@
 name: Flow Login Refresh
 on:
   workflow_dispatch:
-# Same group as flow-batch so a login never runs at the same time as a batch (both use the same session folder).
+# Same group as flow-batch so a login never runs at the same time as a batch (both write the session cache).
 concurrency:
   group: flow-batch
   cancel-in-progress: false
 jobs:
   login:
-    # Runs on the home laptop (self-hosted runner), so the login is made from the same home IP and folder the batches use.
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash   # Git Bash on Windows (installed with Git for Windows); the first step makes sure it is Git's bash and not the WSL one
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
     steps:
-      - name: Use Git Bash (not the WSL bash) on Windows
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          # Windows has a bash.exe in System32 that is only the WSL launcher; without a Linux installed it fails with
-          # "wsl.exe --list ... exit code 1". Put Git for Windows' bash first for all later steps.
-          $git = "C:\Program Files\Git"
-          if (-not (Test-Path "$git\bin\bash.exe")) { throw "Git for Windows not found in $git - install it from git-scm.com/download/win, or change this step to the folder where Git is installed." }
-          Add-Content -Path $env:GITHUB_PATH -Value "$git\usr\bin" -Encoding ascii
-          Add-Content -Path $env:GITHUB_PATH -Value "$git\bin" -Encoding ascii
       - name: Check configuration
         env:
           EMAIL: ${{ secrets.FLOW_GOOGLE_EMAIL }}
@@ -38,18 +22,33 @@ jobs:
           if [ -n "$miss" ]; then echo "::error::Missing repository secrets:$miss"; exit 1; fi
           [ -z "$TOTP" ] && echo "::notice::No TOTP secret - if Google sends a phone prompt, keep your phone ready and tap Yes when this job runs"
           echo "Configuration present"
-      # clean: false keeps flow-batch/session (cookies.json + project.json with the 4-5 run counter shared by all Flow workflows) between runs.
       - uses: actions/checkout@v4
-        with:
-          clean: false
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Cache npm packages and browser
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+            flow-batch/node_modules
+          key: flow-login-deps-${{ runner.os }}-${{ hashFiles('flow-batch/package.json') }}
       - name: Install dependencies
         working-directory: flow-batch
         run: |
           npm install --no-audit --no-fund
           npx playwright install chromium
+          command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb
+      # The newest saved session also holds project.json (the project in use + the 4-5 run counter shared by all Flow workflows).
+      # Restore it first, so the new cache saved below keeps that file next to the fresh cookies.
+      - name: Restore saved Flow session (keeps the saved project and its counter)
+        uses: actions/cache/restore@v4
+        with:
+          path: flow-batch/session
+          key: flow-session-${{ github.run_id }}
+          restore-keys: |
+            flow-session-
       - name: Log in and save session
         working-directory: flow-batch
         env:
@@ -57,9 +56,13 @@ jobs:
           FLOW_GOOGLE_PASSWORD: ${{ secrets.FLOW_GOOGLE_PASSWORD }}
           FLOW_GOOGLE_TOTP_SECRET: ${{ secrets.FLOW_GOOGLE_TOTP_SECRET }}
           LOGIN_WAIT_SEC: "270"
-        run: |
-          rm -rf debug-login
-          node login_flow.js
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" node login_flow.js
+      - name: Save new Flow session
+        if: success() && hashFiles('flow-batch/session/cookies.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: flow-batch/session
+          key: flow-session-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload login screenshots
         if: always()
         uses: actions/upload-artifact@v4
