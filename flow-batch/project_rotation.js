@@ -1,26 +1,20 @@
 // Flow PROJECT handling. One counter and one project link for ALL workflows that use Flow (flow-batch.yml, long_landscape.yml, shorts.yml):
-// both live in flow-batch/session/project.json, the folder every one of those workflows already restores and saves (cache prefix
-// flow-session-) together with the saved cookies. Flow Login Refresh restores that folder first, so it keeps project.json too.
+// both live in flow-batch/session/project.json.
 //
-// Order of everything (NO secret and NO variable is used any more):
-//   login:    the saved session (session/cookies.json, made by Flow Login Refresh and refreshed by every run)       (run_flow.js)
-//   project:  saved project (project.json)  ->  a NEW project created by this file                                   (this file)
-//   A new project is created automatically when no project opens (no saved project, or it is dead/deleted) and the Flow start
-//   page shows the "New project" button (= the saved login works). Flow's first-visit consent pop-ups (step 1 "Experience and shape AI
-//   tools for creativity" accepted with the boxes left empty, step 2 "Review our privacy policy" whose Continue button stays grey until
-//   the text is scrolled to the end, and ANY further pop-up that Flow puts on top) and its changelog pop-ups ("Get started") are
-//   clicked away first.
+// Order: login (run_flow.js) -> saved project (project.json) -> a NEW project created by this file.
+// A new project is created when no project opens (no saved project, or it is dead) and the Flow start page shows "New project".
+// First-visit consent pop-ups and changelog pop-ups are clicked away first (dismissWelcome / dismissDialogs).
 //
-// Rotation: every 4-5 Flow runs a brand-new Flow PROJECT is created (with human mouse moves, like the fresh Library step) and used for
-// the next runs.
-//   - A run is counted ONCE per GitHub run id (pass 1 / pass 2 / fresh sessions of the same workflow run do not count again).
-//   - state: { base, url, runs, limit, lastRun }. url = the saved project in use, runs = runs already made in that project (this one
-//     included), limit = 4 or 5, picked at random for every project (FLOW_PROJECT_EVERY="4-5" changes the range, "6" = always 6).
-//   - When runs >= limit at the start of a run: open the Flow start page, click "New project" with human mouse moves, wait for the new
-//     /project/<id> address, save it. If that fails, the old project stays in use and the next run tries again.
-//   - Later page.goto(...) calls of run_flow.js (reloads) are redirected to the project in use.
-//   - Never throws into the run: a failure only prints a warning. FLOW_PROJECT_ROTATION=off switches it off.
-// Called from fresh_library.js right after the Flow page loaded. Screenshots: debug/new-project-home.png, debug/new-project-created.png.
+// Rotation: every 4-5 Flow runs a brand-new Flow PROJECT is created and used for the next runs.
+//   - A run is counted ONCE per GitHub run id.
+//   - state: { base, url, runs, limit, lastRun }. FLOW_PROJECT_EVERY="4-5" changes the range. FLOW_PROJECT_ROTATION=off switches it off.
+//   - Later page.goto(...) calls of run_flow.js are redirected to the project in use.
+//   - Never throws into the run: a failure only prints a warning.
+//
+// CHANGE (Dec 1): when the human-like click on "New project" does not open a project, createProject() now tries more ways:
+//   1) Playwright's own element click  2) a DOM click  3) it opens an EXISTING project from the start page list.
+//   The start page banner is closed first, and the button is scrolled into view. Screenshots: debug/new-project-home.png,
+//   debug/new-project-created.png, debug/new-project-after-click.png.
 const fs = require("fs");
 const path = require("path");
 
@@ -103,20 +97,11 @@ function findNewProject(page) {
   });
 }
 
-// Flow's FIRST-VISIT pop-ups and ANY other pop-up that lands on top of the page. They cover the whole page, so every click behind them
-// (New project, the sidebar) lands on the pop-up instead. Known ones:
-//   step 1  "Experience and shape AI tools for creativity": the boxes "Opt in to marketing emails" / "Opt in to user research" are left
-//           EMPTY, only "Next" is pressed.
-//   step 2  "Review our privacy policy": "Continue" stays grey until the policy text is scrolled to the very end, so the text is scrolled
-//           down (script + mouse wheel) and then "Continue" is pressed.
-// Anything else (a third step, a terms / feature / survey / notification pop-up, even one never seen before) is handled by the same loop:
-//   1. a forward button is pressed when it is usable: Next / Continue / Accept / Agree / Done / Got it / Get started / Save / OK / Finish ...
-//   2. a grey forward button means the text must be read to the end: the pop-up is scrolled down, then the loop looks again
-//   3. no forward button: a dismiss button is pressed: Skip / Not now / No thanks / Maybe later / Later / Dismiss / Close
-//   4. nothing usable after a few rounds: Escape is pressed once and the loop ends
-// Check boxes are never ticked. "Sign out", "Log out", "Delete", "Remove", "Cancel", "Discard", "Previous", "Back", "Upgrade" and "Subscribe"
-// are never clicked. The same button label is pressed at most 3 times (no endless loop). The "what's new" pop-up (changelog) is left
-// to dismissDialogs(). Never throws, at most 15 rounds. Returns the number of clicks.
+// Flow's FIRST-VISIT pop-ups and ANY other pop-up that lands on top of the page (consent steps, terms, surveys ...).
+// Forward buttons (Next / Continue / Accept / Got it / ...) are pressed when usable; a grey one means "scroll the text to the end";
+// else a dismiss button (Skip / Not now / Close ...) is pressed; else Escape. Check boxes are never ticked. Sign out / Delete /
+// Cancel / Upgrade ... are never clicked. Same label at most 3 times. The changelog pop-up is left to dismissDialogs().
+// Never throws, at most 15 rounds. Returns the number of clicks.
 async function dismissWelcome(page, h) {
   let n = 0;
   let idle = 0;
@@ -192,9 +177,8 @@ async function dismissWelcome(page, h) {
   return n;
 }
 
-// Flow's "what's new" pop-ups that cover a freshly loaded project ("A faster, easier-to-reach Flow Agent" -> arrow -> "Smarter search"
-// -> "Get started"; the Get started button stays grey until the last page). They sit on top of the sidebar and the prompt bar, so they
-// are clicked away: Get started when it is usable, else the forward arrow, else Escape. Never throws, at most 8 clicks.
+// Flow's "what's new" pop-ups that cover a freshly loaded project. Get started when usable, else the forward arrow, else Escape.
+// Never throws, at most 8 clicks.
 async function dismissDialogs(page, h) {
   let n = 0;
   let lastWasStart = false;
@@ -232,6 +216,102 @@ async function dismissDialogs(page, h) {
   return n;
 }
 
+// Waits up to `sec` seconds for a /project/<id> address that differs from oldId. Returns the id or null.
+async function waitForProjectId(page, oldId, sec) {
+  for (let i = 0; i < sec; i++) {
+    const cur = pid(page.url());
+    if (cur && cur !== oldId) return cur;
+    await page.waitForTimeout(1000).catch(() => {});
+  }
+  return null;
+}
+
+// Closes the promo banner on the start page (the big "Introducing ..." card has an X in its corner). Never throws.
+async function closeBanner(page, h) {
+  try {
+    const t = await page.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const label = (e) => ((e.getAttribute("aria-label") || "") + " " + (e.textContent || "")).replace(/\s+/g, " ").trim();
+      const cands = [...document.querySelectorAll('button,[role="button"]')].filter((e) => vis(e) && /^(close|dismiss)?\s*(close|x)?$/i.test(label(e)) && /close|dismiss/i.test(label(e)) && e.getBoundingClientRect().top < 400);
+      const e = cands[0];
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    if (t) {
+      await h.moveTo(page, t.x, t.y);
+      await page.mouse.click(t.x, t.y);
+      console.log("Project rotation: closed the start-page banner");
+      await page.waitForTimeout(1500).catch(() => {});
+    }
+  } catch (e) {}
+}
+
+// Extra ways to press "New project" when the human-like click did nothing: Playwright element click, then a DOM click.
+async function otherClicks(page, oldId) {
+  try {
+    console.log("Project rotation: no project after the mouse click - trying Playwright's element click");
+    const loc = page.getByRole("button", { name: /new project/i }).locator("visible=true").first();
+    if (await loc.count().catch(() => 0)) {
+      await loc.scrollIntoViewIfNeeded({ timeout: 4000 }).catch(() => {});
+      await loc.click({ timeout: 6000, force: true }).catch(() => {});
+      const id = await waitForProjectId(page, oldId, 12);
+      if (id) return id;
+    }
+  } catch (e) {}
+  try {
+    console.log("Project rotation: still no project - trying a DOM click");
+    await page.evaluate(() => {
+      const RE = /new project|create (a )?(new )?project/i;
+      for (const el of document.querySelectorAll('button,[role="button"],a,[tabindex]')) {
+        const t = ((el.getAttribute("aria-label") || "") + " " + (el.textContent || "")).replace(/\s+/g, " ").trim();
+        if (t.length <= 80 && RE.test(t)) { el.click(); return true; }
+      }
+      return false;
+    });
+    const id = await waitForProjectId(page, oldId, 12);
+    if (id) return id;
+  } catch (e) {}
+  return null;
+}
+
+// Last resort: open a project that already exists on the start page (a link to /project/<id>, or the first project card).
+async function openExistingProject(page, h, oldId) {
+  try {
+    console.log("Project rotation: opening an existing project from the start page instead");
+    const href = await page.evaluate(() => {
+      const a = [...document.querySelectorAll('a[href*="/project/"]')].find((e) => e.getBoundingClientRect().width > 0);
+      return a ? a.href : null;
+    });
+    if (href) {
+      await page.mainFrame().goto(href, { waitUntil: "domcontentloaded" });
+      const id = await waitForProjectId(page, null, 10);
+      if (id) return id;
+    }
+    // no link: click the first project card under the "New project" button
+    const card = await page.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 150 && r.height > 80; };
+      const btn = [...document.querySelectorAll('button,[role="button"],a,[tabindex]')].find((e) => /new project/i.test(e.textContent || ""));
+      const minY = btn ? btn.getBoundingClientRect().bottom : 0;
+      const els = [...document.querySelectorAll('[role="link"],[role="button"],a,[tabindex],mat-card,[class*="card"],[class*="project"]')]
+        .filter((e) => vis(e) && e.getBoundingClientRect().top >= minY - 5 && !/new project/i.test(e.textContent || "") && !/introducing|try it now/i.test(e.textContent || ""));
+      els.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      const e = els[0];
+      if (!e) return null;
+      e.scrollIntoView({ block: "center" });
+      const r = e.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    if (card) {
+      await h.moveTo(page, card.x, card.y);
+      await page.mouse.click(card.x, card.y);
+      const id = await waitForProjectId(page, oldId, 15);
+      if (id) return id;
+    }
+  } catch (e) {}
+  return null;
+}
+
 // Creates the project. Returns { ok, url }. On any failure the browser goes back to backUrl and { ok: false } is returned.
 async function createProject(page, h, backUrl) {
   const oldId = pid(page.url());
@@ -241,7 +321,8 @@ async function createProject(page, h, backUrl) {
     await h.pause(2500, 6000);
     await fr.goto(homeUrl(), { waitUntil: "domcontentloaded" });
     await h.pause(6000, 10000);
-    await dismissWelcome(page, h); // first-visit pop-ups (and any other pop-up) cover the whole start page and swallow the New project click
+    await dismissWelcome(page, h); // first-visit pop-ups (and any other pop-up) cover the whole start page and swallow the click
+    await closeBanner(page, h);
     await h.wander(page);
     let btn = null;
     for (let i = 0; i < 12 && !btn; i++) {
@@ -253,7 +334,7 @@ async function createProject(page, h, backUrl) {
     }
     await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
     if (!btn) throw new Error("no 'New project' button found on " + String(page.url()).slice(0, 80));
-    console.log("Project rotation: clicking '" + btn.text + "'");
+    console.log("Project rotation: clicking '" + btn.text + "' at " + Math.round(btn.x) + "," + Math.round(btn.y) + " (button " + Math.round(btn.w) + "x" + Math.round(btn.h) + ")");
     await h.pause(500, 1400);
     await h.moveTo(page, btn.x + h.rand(-3, 3), btn.y + h.rand(-2, 2), { size: Math.min(btn.w, btn.h) });
     await h.pause(80, 250);
@@ -261,17 +342,20 @@ async function createProject(page, h, backUrl) {
     await h.pause(40, 110);
     await page.mouse.up();
     let id = null;
-    for (let i = 0; i < 25 && !id; i++) {
+    for (let i = 0; i < 14 && !id; i++) {
       await h.pause(800, 1200);
       const cur = pid(page.url());
       if (cur && cur !== oldId) { id = cur; break; }
-      if (i === 3 || i === 12) await dismissWelcome(page, h); // a pop-up that appeared only after the click
+      if (i === 3) await dismissWelcome(page, h); // a pop-up that appeared only after the click
       if (i === 6) {
         // some versions ask for a confirmation first
         const ok = page.locator('[role="dialog"]').locator("visible=true").getByRole("button", { name: /create|continue|start|confirm|done|ok/i }).first();
         if (await ok.count().catch(() => 0)) await ok.click().catch(() => {});
       }
     }
+    await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-after-click.png") }).catch(() => {});
+    if (!id) id = await otherClicks(page, oldId);
+    if (!id) id = await openExistingProject(page, h, oldId);
     if (!id) throw new Error("the new project address did not appear after the click");
     await h.pause(5000, 8000);
     await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-created.png") }).catch(() => {});
@@ -294,8 +378,7 @@ async function sidebarVisible(page, ms) {
 }
 
 // No working project is open (no sidebar): try the saved project and, when it does not open (or there is none), create a NEW project
-// on the Flow start page. Returns true when the browser ends up inside a working project, false when it could not
-// (not signed in, or the "New project" button is missing) - the caller then reports "not ready" like before.
+// on the Flow start page. Returns true when the browser ends up inside a working project, false when it could not.
 async function recover(page, h) {
   if (/accounts\.google\.com|\/about(\/|\?|$)/.test(page.url())) {
     // signed out: the saved session was rejected, nothing to create
