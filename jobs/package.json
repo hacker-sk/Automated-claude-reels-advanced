@@ -5,70 +5,50 @@
     "Narration: Devanagari only, no Latin letters.",
     "image_prompt: English, used exactly as written, self-contained, written for Cloudflare Flux-1-schnell: 60 to 120 words (about 400 to 800 characters, never over 1000). Order: short art style tag first (about 20 to 30 words, same words in every prompt), then subject and action, setting and time of day, camera, light, mood. One clear subject, at most two people. Every recurring character gets a short fixed description (about 20 to 30 words) repeated in the same words each time. No negative phrasing (never write no text, without, not) and avoid the words text, letters, numbers, logo, watermark; draw signs and writing as plain wavy scribble lines. Keep the subject centered with margin (square picture window). Never write same, again or as before.",
     "Do not depict Gurus or deity faces. Storytelling: situation, conflict, realization, memorable ending.",
-    "Pushing this file starts a render and posts to Buffer. Standing rule from the user: once the package is created, commit it right away to start the run without waiting for approval.",
+    "Pushing this file starts a render and posts to Buffer. The user asked (this session) to be shown the package first: show a summary and push only after they confirm.",
     "Keep this _instructions key at the top of every new package."
   ],
-  "title": "रेत पर लिखो चोट, पत्थर पर खोदो भलाई",
-  "description": "रेत पर लिखी चोट और पत्थर पर खोदी भलाई की कहानी। आज उस इंसान को माफ़ कर दीजिए जिसकी चोट आपने पत्थर पर लिख रखी है, और ये रील उसे भेजिए।",
-  "mood": "emotional",
-  "hashtags": ["#माफ़ी", "#दोस्ती", "#रिश्ते", "#हिंदीकहानी", "#दिलकीबात", "#Reels"],
-  "tags": ["माफ़ी", "दोस्ती", "रेत और पत्थर", "प्रेरक कहानी", "रिश्ते", "stickman", "reels"],
+  "title": "दुनिया की सोच का बोझ मत उठाओ",
+  "description": "जब आप सही हैं तो लोगों की सोच का बोझ उठाने की ज़रूरत नहीं। खुद पर भरोसा रखिए, अपने रास्ते पर चलते रहिए, और ये रील उस इंसान को भेजिए जो सबको खुश करने में थक गया है।",
+  "mood": "motivational",
+  "hashtags": ["#आत्मविश्वास", "#खुदपरभरोसा", "#प्रेरणा", "#जीवनकासच", "#हिंदीप्रेरणा", "#Reels"],
+  "tags": ["आत्मविश्वास", "खुद पर भरोसा", "लोग क्या कहेंगे", "प्रेरक विचार", "सच्चाई", "stickman", "reels"],
   "hook": {
-    "line": "थप्पड़ रेत पर, एहसान पत्थर पर",
-    "focus": "पत्थर"
+    "line": "लोगों की सोच का बोझ मत उठाओ",
+    "focus": "बोझ"
   },
   "art_style": "Sketchbook Doodle Stickman",
-  "voice_style": "Warm, steady storyteller voice, calm and clear, a small pause before the last two lines, ending gentle and direct.",
+  "voice_style": "Calm, confident and steady motivational voice, unhurried and clear, a small pause before the last line, ending warm and firm.",
   "random_bg": false,
   "bgm": true,
   "scenes": [
     {
-      "narration": "एक थप्पड़ रेत पर लिखा गया, और एक एहसान पत्थर पर।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A desert at golden hour split into two halves: on the left a soft sand dune with faint wavy scribble lines blowing away into drifting grains, on the right an upright grey stone slab with deep carved lines and a glowing gold heart. Low orange sun, long soft shadows, calm mood, centered wide shot, eye-level camera."
+      "narration": "जब खुद को पता हो कि हम सही हैं, तो लोगों की सोच का बोझ उठाने की कोई जरूरत नहीं।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sets a heavy burlap sack of grey stones down on a dusty village road, stones spilling and rolling, shoulders dropped, relieved gentle smile, one hand rubbing his neck. Thin wavy scribble clouds drift away above him like smoke. Golden morning light, long soft shadow, calm light-hearted mood, centered wide shot, eye-level camera."
     },
     {
-      "narration": "दो दोस्त रेगिस्तान में चल रहे थे।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Two friends walking side by side along a sand dune ridge in late afternoon: on the left a young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers; on the right a young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers, carrying a cloth bundle on a stick. Both smiling, long shadows, rippled sand, pale orange sky, low sun, warm friendly mood, wide shot, slightly high angle."
+      "narration": "हर किसी को खुश करने की कोशिश में, खुद को खो देना समझदारी नहीं है।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers stands holding five smiling paper masks fanned out in his hands, each mask a different pastel colour, his own body drawn in faint pale lines that fade at the edges, tired eyes peeking over the masks. Empty plaza with a single lamp post behind him, dusky grey-blue evening, weary lost mood, centered medium shot, slightly low angle."
     },
     {
-      "narration": "बहस हुई, और एक ने दूसरे को थप्पड़ मार दिया।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Two friends facing each other on sand: a young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers, angry, mouth open, right hand swinging in a slap with small motion lines; a young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers, head snapped sideways, red patch on his cheek, eyes wide with shock. Puff of sand at their feet, hazy orange sky, tense mood, medium shot, eye level."
+      "narration": "जो इंसान अपने ज़मीर के सामने साफ होता है, उसे दुनिया के आईने में अपना चेहरा देखने की जरूरत नहीं पड़ती।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sits calmly on a grassy lake shore, hand resting on his knee, peaceful face. In the still water below, a clear bright reflection of him glows with soft gold light around the chest. At the far left a warped funhouse mirror with a wavy frame leans against a bare tree, ignored, showing a stretched crooked shape. Soft pink-gold dawn, serene honest mood, centered wide shot, eye-level camera."
     },
     {
-      "narration": "उसने चुपचाप रेत पर लिखा, आज मेरे दोस्त ने मुझे थप्पड़ मारा।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers kneeling alone on a sand dune, writing in the sand with one finger, wavy scribble lines blowing away, sad calm face, low shoulders. Far behind him a small young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers stands with his back turned beside a thorny shrub. Low golden sun, quiet hurt mood, medium shot, slightly high angle."
+      "narration": "लोगों की राय बदलती रहती है, उनके रंग बदलते रहते हैं, उनकी बातें भी बदल जाती हैं।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A green chameleon with a curled tail and round eyes clings to a thin branch, its body patched with orange, teal, pink and blue colours blending into one another. Swirling curved wind streaks, flying leaves and drifting ribbons surround the branch from several directions. Pale sky with soft clouds, shifting restless mood, centered close-up, slightly high angle."
     },
     {
-      "narration": "आगे नखलिस्तान में, वही दोस्त डूबने लगा।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A desert oasis with a round blue-green pond and three tall palm trees. In the pond a young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers, only head, turban and one stretched-up arm above the water, eyes wide with fear, ripples around him. On the bank a young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers holds both hands on his head in alarm. Warm late light, urgent mood, wide shot, slightly high angle."
+      "narration": "लेकिन सच्चाई कभी नहीं बदलती।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A tall white lighthouse with a red stripe and a glowing gold lamp stands on a dark rocky island in a fierce storm, a steady golden beam cutting through swirling grey clouds. Huge waves drawn as wavy scribble lines crash against the rocks and fall back. Deep blue night sky, strong unshaken mood, centered wide shot, low angle looking up."
     },
     {
-      "narration": "थप्पड़ मारने वाले ने कूदकर, उसकी जान बचाई।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers leaps into an oasis pond with a big splash, his arm gripping the wrist of a young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers, who is sinking with turban askew and a frightened face. Doodled water droplets and ripple rings, palm trees behind, bright warm sky, dramatic rescue mood, medium shot at the waterline."
+      "narration": "इसलिए खुद पर भरोसा रखो। अपने रास्ते पर चलते रहो।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers walks away from the viewer along a winding dirt path that climbs a green hill toward a rising sun, steady stride, one arm swinging, a small cloth bag on his back. Wildflowers line the path, thin mist rests in the valley. Warm gold and saffron sunrise sky, determined hopeful mood, centered wide shot, camera behind him at eye level."
     },
     {
-      "narration": "इस बार उसने पत्थर पर खोदा, आज मेरे दोस्त ने मेरी जान बचाई।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers kneeling before a large grey boulder at an oasis, carving it with a small chisel and a round stone, glowing gold scribble lines, tiny stone chips flying. Behind him a young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers sits wet and tired on the sand, arms around his knees. Palm trees, soft evening light, grateful mood, medium shot, low angle."
-    },
-    {
-      "narration": "दोस्त ने पूछा, पहले रेत पर, अब पत्थर पर, क्यों?",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Two friends standing between a sand patch with faint scribbles on the left and a grey boulder with golden carved scribbles on the right: a young stick-figure man with a round white head, thick black mustache, rust-orange turban, orange kurta and cream trousers, head tilted, eyebrows raised, one open hand lifted, puzzled; a young stick-figure man with a round white head, small black beard tuft, teal turban, teal kurta and cream trousers, listening with a gentle look. Calm pond and palm trees behind, golden evening light, thoughtful mood, medium shot, eye level."
-    },
-    {
-      "narration": "वो बोला, चोट रेत पर लिखो, ताकि माफ़ी की हवा उसे मिटा दे।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Close view of a sand patch where wavy scribble lines fade as wind carries the grains away in curved streaks. At the right edge, from the chest up, a young stick-figure man with a round white head, small black beard tuft, teal turban and teal kurta, smiling softly with kind eyes, one hand open in a forgiving gesture. Pale peach sky, peaceful forgiving mood, low camera angle close to the sand."
-    },
-    {
-      "narration": "और भलाई पत्थर पर खोदो, ताकि कोई तूफ़ान उसे मिटा न सके।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A large smooth grey stone with deep carved lines and a glowing warm gold heart stands untouched while a fierce desert sandstorm of swirling brown streaks and flying grains sweeps around it from the left. A small green shrub bends in the wind at its base. Dusky orange sky, strong enduring mood, centered medium shot, eye level."
-    },
-    {
-      "narration": "आज तुम किसकी चोट, पत्थर पर लिए घूम रहे हो?",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lonely stick-figure man with a round white head, messy black hair, tired eyes, mustard-yellow shirt and dark blue trousers walks bent over along a long sandy desert path, carrying a huge grey stone tied on his back with a rope, knees bending, sweat drops flying. Long shadow behind him, dull hazy sky, burdened exhausted mood, wide shot, slightly high angle."
-    },
-    {
-      "narration": "उसे रेत पर उतार दो, और ये रील उसे भेजो, जिसे माफ़ करना है।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lonely stick-figure man with a round white head, messy black hair, relieved smile, mustard-yellow shirt and dark blue trousers stands with arms stretched wide and chest lifted, a huge grey stone lying on the sand beside him with the rope loosened and drifting sand covering it, a small glowing heart floating above him. Bright golden sunrise over the dunes, free hopeful mood, centered medium shot, low angle looking up."
+      "narration": "क्योंकि दुनिया क्या सोचती है, उससे ज़्यादा मायने रखता है कि तुम अपने बारे में क्या जानते हो?",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sits cross-legged with eyes closed and one hand resting on his chest, a warm glowing gold heart shining through his kurta and lighting his calm face. Behind him a faint village drawn in soft pale hazy lines fades into the distance. Soft golden twilight, peaceful self-assured mood, centered medium close-up, eye-level camera."
     }
   ]
 }
