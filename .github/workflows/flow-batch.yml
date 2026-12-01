@@ -100,7 +100,9 @@ jobs:
           # so for this step only the home folder is a private empty folder inside the runner folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        run: node run_flow.js
+        # use_profile_session.js keeps the signed-in browser profile from Flow Manual Login (no clearCookies / cookie re-injection at start).
+        # Set FLOW_USE_PROFILE=off in the env above to get the old behaviour back.
+        run: node -r ./use_profile_session.js run_flow.js
       - name: Upload valid images to Google Drive
         if: always()
         working-directory: flow-batch
