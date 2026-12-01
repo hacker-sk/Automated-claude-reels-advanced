@@ -5,6 +5,7 @@
 //
 // Needs the repository secret RCLONE_CONF (an rclone config with a remote named "gdrive"; see LAPTOP_RUNNER.md / the chat steps) and
 // rclone on PATH (the workflow's "Get rclone" step installs it on the laptop). Optional repository variable DRIVE_FOLDER (default FlowBatch).
+// Optional env UPLOAD_SRC = another folder (relative to flow-batch/) to upload instead of downloads/final (the long video uses long_images).
 // Result: gdrive:<DRIVE_FOLDER>/<sub-folder>/...
 // Without the secret, without rclone, with no images or when the upload or the check fails: nothing is deleted later, the images stay
 // on the laptop (and in the run artifact). A failed upload or check ends with an error so the run shows it.
@@ -15,7 +16,7 @@ const { spawnSync } = require("child_process");
 
 const SUB = (process.argv[2] || "").replace(/[\\/:*?"<>|]/g, "_");
 if (!SUB) { console.error("::error::drive_upload.js needs a sub-folder name"); process.exit(1); }
-const SRC = path.join(__dirname, "downloads", "final");
+const SRC = process.env.UPLOAD_SRC ? path.resolve(__dirname, process.env.UPLOAD_SRC) : path.join(__dirname, "downloads", "final");
 const DEBUG = path.join(__dirname, "debug");
 const DRIVE_FOLDER = (process.env.DRIVE_FOLDER || "FlowBatch").replace(/^\/+|\/+$/g, "");
 const DEST = "gdrive:" + DRIVE_FOLDER + "/" + SUB;
