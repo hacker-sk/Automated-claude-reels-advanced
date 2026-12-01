@@ -19,8 +19,10 @@ name: Long Landscape Video
 #   flow:    HOME LAPTOP ONLY (self-hosted runner, the real signed-in Google Chrome that Flow Manual Login set up, window hidden off-screen,
 #            same setup as "Flow Batch Images"). ALL images of a landscape video are made here and nowhere else - there is no cloud fallback.
 #            Before the run: images an earlier run of the SAME package already put on Google Drive are copied back (so a re-run only makes the
-#            missing ones). All prompts go into ONE Flow session unless an error stops it (pass 1 up to 240 min); pass 2 restarts Chrome and
-#            makes only what is still missing (up to 60 min more). Every image is kept in flow-batch/long_images as soon as it is made.
+#            missing ones). The prompts are made in BATCHES of FLOW_LONG_CHUNK (default 30) in one run with the same signed-in Chrome, with a
+#            pause of FLOW_LONG_PAUSE_MIN minutes (default 10, plus a little random time) between batches, and the images made so far are
+#            copied to Google Drive after every batch (pass 1 up to 240 min); pass 2 restarts Chrome and makes only what is still missing
+#            (up to 60 min more). Every image is kept in flow-batch/long_images as soon as it is made.
 #            After the run the images go to Google Drive (<DRIVE_FOLDER or FlowBatch>/long-<package hash>), the copy is CHECKED with rclone,
 #            and only then are they deleted from the laptop. Without a verified Drive copy they stay on the laptop and are also uploaded as the
 #            "long-images" artifact (the make job uses that). The job fails when an image is still missing, so no video is made from a
@@ -35,7 +37,8 @@ name: Long Landscape Video
 #              en: secrets YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN | hi: secrets YT_HI_CLIENT_ID, YT_HI_CLIENT_SECRET, YT_HI_REFRESH_TOKEN
 #              (scope youtube.upload). Variables: YT_UPLOAD=off (no upload), YT_PRIVACY / YT_HI_PRIVACY (private default | unlisted | public),
 #              YT_CATEGORY (22), YT_LANGUAGE (en videos; a Hindi video always uploads as hi), YT_MADE_FOR_KIDS (false), YT_TAGS / YT_HI_TAGS (comma separated).
-# Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per Flow session, default 0 = all in one),
+# Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per batch, default 30; 0 = all in one session),
+#            FLOW_LONG_PAUSE_MIN (minutes of pause between batches, default 10; 0 = no pause),
 #            FLOW_LONG_MODEL (default FLOW_MODEL, else Nano Banana 2.1), DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it).
 
 on:
@@ -268,7 +271,7 @@ jobs:
           FLOW_WINDOW: ${{ vars.FLOW_WINDOW || 'hidden' }}
         run: node ensure_browser.js
 
-      - name: Flow images, pass 1 (all prompts in one session)
+      - name: Flow images, pass 1 (batches with pauses, one run)
         id: pass1
         continue-on-error: true
         timeout-minutes: 268
@@ -277,8 +280,13 @@ jobs:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
           FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '0' }}
+          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '30' }}
+          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '10' }}
           LONG_BUDGET_MIN: "240"
+          # Google Drive copy after every batch (run_long_laptop.js skips it when RCLONE_CONF is empty).
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+          LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
           # Private empty home folder for this step, so run_flow.js never scans or empties your real Downloads folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
@@ -302,8 +310,12 @@ jobs:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
           FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '0' }}
+          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '30' }}
+          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '10' }}
           LONG_BUDGET_MIN: "60"
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+          LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
         run: node run_long_laptop.js
