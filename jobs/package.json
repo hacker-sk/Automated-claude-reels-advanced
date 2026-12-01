@@ -8,6 +8,7 @@
     "Pushing this file starts a render and posts to Buffer. The user asked (this session) to be shown the package first: show a summary and push only after they confirm.",
     "Keep this _instructions key at the top of every new package."
   ],
+  "_rerun": "2026-12-01 after download fix 174d0ba",
   "title": "दुनिया की सोच का बोझ मत उठाओ",
   "description": "जब आप सही हैं तो लोगों की सोच का बोझ उठाने की ज़रूरत नहीं। खुद पर भरोसा रखिए, अपने रास्ते पर चलते रहिए, और ये रील उस इंसान को भेजिए जो सबको खुश करने में थक गया है।",
   "mood": "motivational",
