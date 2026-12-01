@@ -1,20 +1,23 @@
 // Makes sure the signed-in Flow browser is open BEFORE the batch starts (browser_mode live).
 //
 // Why: live mode attaches to the browser that Flow Manual Login left open on port 9333. After a reboot, a closed window or a crash that
-// browser is gone. This script then starts it again by itself, from the SAME saved profile folder (flow-batch/profile, ZAPI extension
-// loaded), so you only run Flow Manual Login again when Google really signed you out.
+// browser is gone. This script then starts it again by itself, from the SAME saved profile folder, so you only run Flow Manual Login again
+// when Google really signed you out.
+//
+// It uses the REAL Google Chrome when it is installed (flow-batch/chrome-profile, ZAPI FLOW installed once from the Chrome Web Store by
+// Flow Manual Login), otherwise Playwright's Chromium (flow-batch/profile, extension loaded from the folder). See chrome_path.js for why.
 //
 // Steps (the log says which one worked):
 //   1. Port 9333 answers  -> the browser is already open. Nothing is started.
-//   2. Otherwise start it like manual_login.js does (own process, detached, saved profile, extension).
+//   2. Otherwise start it like manual_login.js does (own process, detached, saved profile).
 //   3. Check that Flow opens your projects page and not the public /about page.
 //   4. If it is signed out: put the cookies saved at the last login (session/cookies.json) back into the browser (session-only cookies get
 //      a 30 day expiry so they survive the next close) and check again.
 //   5. Still signed out: stop with "Session expired - run Flow Manual Login". That is the only time you sign in by hand again.
+//   Chrome mode also checks that the ZAPI FLOW extension is installed, and tells the later steps its id (EXT_ID, through GITHUB_ENV).
 //   When it is signed in, the cookies are saved again to session/cookies.json (newest copy) and the browser is LEFT OPEN.
 //
-// NOT proven on this laptop yet: earlier tests showed Google rejecting sessions opened in a new browser. If step 4 and 5 happen after every
-// reboot, the session cannot survive a restart and the manual login is needed after each reboot.
+// NOT proven on this laptop yet. If step 4 and 5 happen after every reboot, the session cannot survive a restart.
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
@@ -23,9 +26,11 @@ const { spawn } = require("child_process");
 const PW_DIR = path.join(__dirname, "pw-browsers");
 if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(PW_DIR)) process.env.PLAYWRIGHT_BROWSERS_PATH = PW_DIR;
 const { chromium } = require("playwright");
+const { findChrome, profileDir, extensionInstalled, CHROME_EXT_ID } = require("./chrome_path");
 
+const CHROME = findChrome();
 const PORT = parseInt(process.env.FLOW_LIVE_PORT || "9333", 10);
-const PROFILE = path.join(__dirname, "profile");
+const PROFILE = profileDir(__dirname, CHROME);
 const SESS_FILE = path.join(__dirname, "session", "cookies.json");
 const EXT_DIR = path.resolve(__dirname, "extension", "zapi-flow");
 const START_URL = "https://flow.google.com/";
@@ -92,19 +97,19 @@ async function closeBrowser(browser) {
 }
 
 (async () => {
+  log(CHROME ? "Browser: the real Google Chrome (" + CHROME + "), profile " + PROFILE : "Browser: Playwright's Chromium (Google Chrome not found or FLOW_BROWSER=chromium), profile " + PROFILE);
   let started = false;
   if (await portAnswers()) {
     log("The signed-in browser is already open (port " + PORT + ").");
   } else {
-    if (!fs.existsSync(path.join(PROFILE, "Default"))) throw new Error("No saved browser profile on this laptop. Run the 'Flow Manual Login' workflow once and sign in.");
-    const exe = chromium.executablePath();
-    if (!exe || !fs.existsSync(exe)) throw new Error("Chromium not found (" + exe + "). Run once inside flow-batch:  npx playwright install chromium");
+    if (!fs.existsSync(path.join(PROFILE, "Default"))) throw new Error("No saved browser profile on this laptop (" + PROFILE + "). Run the 'Flow Manual Login' workflow once and sign in.");
+    const exe = CHROME || chromium.executablePath();
+    if (!exe || !fs.existsSync(exe)) throw new Error("Browser not found (" + exe + "). Install Google Chrome, or run once inside flow-batch:  npx playwright install chromium");
     log("No browser is open (reboot or closed window): starting it again from the saved profile.");
     const args = ["--user-data-dir=" + PROFILE, "--remote-debugging-port=" + PORT, "--no-first-run", "--no-default-browser-check", "--window-size=1440,1020"];
-    if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) {
-      args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
-    } else {
-      log("::warning::ZAPI Flow extension not found in " + EXT_DIR);
+    if (!CHROME) {
+      if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
+      else log("::warning::ZAPI Flow extension not found in " + EXT_DIR);
     }
     args.push(START_URL);
     // The browser must survive this job (the runner stops everything that carries RUNNER_TRACKING_ID) and must see the real home folder.
@@ -114,7 +119,7 @@ async function closeBrowser(browser) {
     child.on("error", (e) => console.log("Could not start the browser:", e.message));
     const end = Date.now() + 40000;
     for (;;) {
-      if (child.exitCode !== null) throw new Error("The browser closed straight away. Another Chromium may be using flow-batch/profile - close it and run again.");
+      if (child.exitCode !== null) throw new Error("The browser closed straight away. Another browser may be using " + PROFILE + " - close it and run again.");
       if (await portAnswers()) break;
       if (Date.now() > end) throw new Error("The browser did not open its debugging port in 40 s.");
       await sleep(500);
@@ -153,6 +158,15 @@ async function closeBrowser(browser) {
       if (started) await closeBrowser(browser);
       throw new Error("Session expired - Google no longer accepts the saved login. Run the 'Flow Manual Login' workflow and sign in by hand once.");
     }
+  }
+
+  if (CHROME) {
+    if (!(await extensionInstalled(ctx, CHROME_EXT_ID))) {
+      throw new Error("The ZAPI FLOW extension is not installed in this Chrome profile (" + PROFILE + "). Run the 'Flow Manual Login' workflow: it opens the Chrome Web Store page and waits while you click 'Add to Chrome'.");
+    }
+    log("ZAPI FLOW extension found in Chrome (id " + CHROME_EXT_ID + ").");
+    // Later steps of this job: the batch uses this id (the Web Store id, not the id of an unpacked folder).
+    try { if (process.env.GITHUB_ENV) fs.appendFileSync(process.env.GITHUB_ENV, "EXT_ID=" + CHROME_EXT_ID + "\n"); } catch (e) {}
   }
 
   // Keep the newest copy of the cookies for the next restart.
