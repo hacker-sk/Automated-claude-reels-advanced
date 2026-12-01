@@ -52,3 +52,15 @@ jobs:
         env:
           MANUAL_LOGIN_WAIT_MIN: "20"
         run: node manual_login.js
+      - name: Make the cookie text for the FLOW_COOKIES_B64 secret
+        # The saved cookies as ONE line of text (gzipped + base64), written to a file. Copy its content into the repo secret FLOW_COOKIES_B64
+        # (Settings > Secrets and variables > Actions). The file is also on the laptop: flow-batch/session/flow-cookies-secret.txt
+        working-directory: flow-batch
+        run: |
+          node -e "const fs=require('fs'),z=require('zlib');const l=JSON.parse(fs.readFileSync('session/cookies.json','utf8'));if(!Array.isArray(l)||!l.length)throw new Error('session/cookies.json has no cookies');fs.writeFileSync('session/flow-cookies-secret.txt',z.gzipSync(Buffer.from(JSON.stringify(l))).toString('base64'));console.log('Cookie text written: '+l.length+' cookies, '+fs.statSync('session/flow-cookies-secret.txt').size+' characters (the text itself is not printed here)')"
+      - name: Upload the cookie text (kept 1 day, private to people who can open this repo)
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-cookies-secret
+          path: flow-batch/session/flow-cookies-secret.txt
+          retention-days: 1
