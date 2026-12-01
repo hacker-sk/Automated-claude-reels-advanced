@@ -1,38 +1,32 @@
 name: Hindi Shorts
 
-# Hindi portrait Shorts, fully on GitHub Actions: topic -> script -> image prompts -> render -> Buffer.
+# Hindi portrait Shorts: topic -> script -> image prompts -> render -> Buffer.
 # Manual run (GitHub Mobile): Actions > Hindi Shorts > Run workflow, then fill in an idea OR a finished script (or leave both empty).
 # Package from Claude chat: pushing jobs/package.json starts a run that uses it as the package input (renders and posts to Buffer).
 # There is NO scheduled run any more (the daily schedule was removed). Runs start only from a package push or a manual run.
 # Art style: pick one of the six prebuilt styles, or leave "random" (the default). A chat package can also carry its own
 # "art_style"; when neither a package style nor a chosen style exists, one style is picked at random.
 #
-# Google Flow images (package runs only) use three jobs: prepare -> flow -> make.
-#   prepare: makes the voiceover, works out the word timing of that voice by FORCED ALIGNMENT of the known script (falls back to the
-#            renderer's Whisper timing, then to an estimate from the voice length), takes every scene's start time from it, tags each
-#            image prompt with its scene number at the very beginning ([s01], [s02] ...) and uploads voice + word timing + tagged
-#            prompts as the "flow-prep" artifact.
-#   flow:    only the browser work. Downloads "flow-prep", then run_shorts_flow.js runs run_flow.js, which generates the scene images
-#            with Google Flow (ZAPI FLOW extension, same setup as flow-batch.yml, 10 minute wait cap; it stops at once when Flow shows
-#            "We noticed some unusual activity"). Every block retry is then a FRESH session, like the "pass 2" of the long video
-#            workflow: wait (about 1, 3, 5, 8 and 10 minutes), new browser, deleted profile, saved login loaded again, only the scenes
-#            that still have no image, up to 5 times within the step time budget FLOW_STEP_LIMIT_MIN. An early block (the warm-up image
-#            hit the notice, or the Start button never enabled, and no image was made) counts as a block too, like in run_long.js.
-#            The images of all sessions are merged. run_flow.js matches every image to its prompt through Flow's own media ids, saves it as scene_NN.<ext>, retries
-#            scenes that have no usable image, and the images + a manifest are uploaded as the "flow-images" artifact.
-#            The browser's small history files are cached between runs (flow-history-* cache).
-#            The ZAPI extension page opens in its own tab sized like the side panel (400 px; human.js turns EXT_UI_WIDTH 0 into 400,
-#            EXT_UI_WIDTH=full keeps the full-size tab).
-#            Variables: SHORTS_BLOCK_SESSIONS (default 5, 0 = old in-session retries), SHORTS_BLOCK_WAITS_S (default 60,180,300,480,600).
-#   make:    always runs afterwards (also when prepare or flow failed). Reuses the prepared voice and word timing only when the
-#            narration hash matches (otherwise it makes its own voice and runs its own Whisper), gives each scene its scene_NN image,
-#            and the normal providers (IMAGE_PROVIDER_ORDER, Cloudflare first ...) make every image that is missing.
-#            The log line "VOICE CASE:" says which case happened.
+# Google Flow images (package runs only) use three jobs: prepare -> flow_laptop (or flow) -> make.
+#   prepare:     GitHub-hosted. Makes the voiceover, works out the word timing by FORCED ALIGNMENT of the known script (falls back to
+#                Whisper timing, then to an estimate), tags each image prompt with its scene number ([s01], [s02] ...) and uploads
+#                voice + word timing + tagged prompts as the "flow-prep" artifact.
+#   flow_laptop: DEFAULT. Runs on the home laptop (self-hosted runner) in the real Google Chrome that Flow Manual Login signed in, the
+#                same setup that works in "Flow Batch Images" (ensure_browser.js + run_flow_patched.js, window hidden off-screen).
+#                The scene images go to Google Drive (rclone, secret RCLONE_CONF) under <DRIVE_FOLDER or FlowBatch>/shorts-<run id>,
+#                the copy is CHECKED, and only then are the images deleted from the laptop. They are also uploaded as the
+#                "flow-images" artifact, used only when the Drive copy failed.
+#                The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
+#   flow:        OLD cloud version (Playwright Chromium on a GitHub VM, which Google rejects). Used only when the repository variable
+#                FLOW_RUNNER = "cloud". Details of its fresh-session retries are in run_shorts_flow.js.
+#   make:        GitHub-hosted, always runs afterwards (also when prepare or Flow failed). Takes the laptop images from Google Drive
+#                (or the artifact), reuses the prepared voice and word timing when the narration hash matches, gives each scene its
+#                scene_NN image, and the normal providers (IMAGE_PROVIDER_ORDER, Cloudflare first ...) make every image that is missing.
+#                The log line "VOICE CASE:" says which case happened.
 # If prepare fails, Flow is skipped and the normal providers make all images.
 # Switch Flow off with the repository variable FLOW_ENABLED = "false". Optional variable FLOW_MODEL (default Nano Banana 2.1).
 # Flow image shape: 3:4 by default. Set the repository variable FLOW_ASPECT to square (or portrait, landscape, 4:3) to change it.
-# Flow login = the saved Flow session ONLY (made by the "Flow Login Refresh" workflow, refreshed by every run). The Flow project is the
-# saved project or a NEW one created by the run itself (see flow-batch/project_rotation.js). No cookie secret and no project variable are used.
+# Optional variables: DRIVE_FOLDER (Drive folder, default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch the laptop run).
 # Python packages: prepare and make install the SAME pinned versions (constraints.txt, CPU torch 2.8.0) on Ubuntu 24.04.
 
 on:
@@ -98,8 +92,8 @@ jobs:
         env:
           PACKAGE_INPUT: ${{ inputs.package }}
         run: |
-          # Nothing about the Flow login is checked here: the flow job uses the saved session only (Flow Login Refresh). If no login works,
-          # the flow job fails by itself and the make job still makes every image with the normal providers.
+          # Nothing about the Flow login is checked here. If no login works, the Flow job fails by itself and the make job still makes
+          # every image with the normal providers.
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             cp jobs/package.json /tmp/package.json
           else
@@ -177,12 +171,159 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # ---------------------------------------------------------------------------------------------------------------------------------
+  # Flow on the HOME LAPTOP (default). Same browser setup as "Flow Batch Images", which works. Images -> Google Drive -> make job.
+  # ---------------------------------------------------------------------------------------------------------------------------------
+  flow_laptop:
+    needs: prepare
+    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_RUNNER != 'cloud'
+    runs-on: self-hosted
+    timeout-minutes: 150
+    outputs:
+      drive_ok: ${{ steps.drive.outputs.verified }}
+      drive_sub: ${{ steps.sub.outputs.name }}
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows; the first step makes sure it is Git's bash and not the WSL one
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
+    steps:
+      - name: Use Git Bash (not the WSL bash) on Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $git = "C:\Program Files\Git"
+          if (-not (Test-Path "$git\bin\bash.exe")) { throw "Git for Windows not found in $git - install it from git-scm.com/download/win, or change this step to the folder where Git is installed." }
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\usr\bin" -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\bin" -Encoding ascii
+
+      - uses: actions/checkout@v4
+        with:
+          clean: false   # keeps chrome-profile, session, extension, node_modules, tools between runs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download ZAPI Flow extension (only when missing)
+        run: node flow-batch/get_extension.js
+
+      - name: Install dependencies
+        working-directory: flow-batch
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install chromium
+
+      - name: Get rclone for the Google Drive upload (only when missing)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if (-not $env:RCLONE_CONF) { Write-Host "RCLONE_CONF is not set - rclone is not needed yet"; exit 0 }
+          if (Get-Command rclone -ErrorAction SilentlyContinue) { Write-Host "rclone found on this laptop"; exit 0 }
+          $dir = Join-Path $env:GITHUB_WORKSPACE "flow-batch\tools"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if (-not (Test-Path "$dir\rclone.exe")) {
+            $zip = Join-Path $env:RUNNER_TEMP "rclone.zip"
+            $tmp = Join-Path $env:RUNNER_TEMP "rclone-unzipped"
+            Invoke-WebRequest -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" -OutFile $zip
+            if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $exe = Get-ChildItem -Path $tmp -Recurse -Filter rclone.exe | Select-Object -First 1
+            Copy-Item $exe.FullName "$dir\rclone.exe"
+            Write-Host "rclone downloaded to $dir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ascii
+
+      - name: Check that a saved login session exists
+        run: |
+          if [ ! -s flow-batch/session/cookies.json ]; then
+            echo "::error::No saved Flow login session on this laptop. Run the 'Flow Manual Login' workflow once. The make job still makes the images with the normal providers."
+            exit 1
+          fi
+          echo "Saved Flow session found"
+
+      - name: Make sure the signed-in browser is open (real Chrome, off-screen by default)
+        working-directory: flow-batch
+        env:
+          FLOW_WINDOW: ${{ vars.FLOW_WINDOW || 'hidden' }}
+        run: node ensure_browser.js
+
+      - name: Clear the results of the previous run
+        run: rm -rf flow-batch/downloads flow-batch/debug
+
+      - name: Get the tagged prompts
+        uses: actions/download-artifact@v4
+        with:
+          name: flow-prep
+          path: flow-batch/prompts
+
+      - name: Run Flow (the scenes)
+        continue-on-error: true   # the images that did finish are still uploaded; make fills the gaps
+        timeout-minutes: 120
+        working-directory: flow-batch
+        env:
+          PROMPTS_FILE: prompts/shorts_flow.json
+          FLOW_ASPECT: ${{ vars.FLOW_ASPECT || '3:4' }}
+          FLOW_COUNT: "1"
+          FLOW_MODEL: ${{ vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_LAUNCH: live
+          FLOW_URL: https://flow.google.com/
+          FLOW_STEP_LIMIT_MIN: "100"
+          # Private empty home folder for this step, so run_flow.js never scans or empties your real Downloads folder.
+          HOME: ${{ github.workspace }}/flow-batch/home
+          USERPROFILE: ${{ github.workspace }}/flow-batch/home
+        run: node -r ./use_profile_session.js run_flow_patched.js
+
+      - name: Drive folder name for this run
+        id: sub
+        if: always()
+        run: echo "name=shorts-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the images to Google Drive (and check the copy)
+        id: drive
+        if: always()
+        continue-on-error: true   # a failed upload must not stop the video: make then uses the artifact below
+        working-directory: flow-batch
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+        run: node drive_upload.js "${{ steps.sub.outputs.name }}"
+
+      - name: Upload Flow images (fallback when Drive failed)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-images
+          path: flow-batch/downloads/final
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload Flow debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-debug
+          path: |
+            flow-batch/downloads/rejected
+            flow-batch/debug
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Free laptop space (only after the Drive copy is verified)
+        if: always() && steps.drive.outputs.verified == 'true'
+        run: |
+          rm -rf flow-batch/downloads flow-batch/home/Downloads
+          echo "Deleted the local images (they are on Google Drive)."
+
+  # ---------------------------------------------------------------------------------------------------------------------------------
+  # OLD cloud Flow job (Playwright Chromium on a GitHub VM). Only when the repository variable FLOW_RUNNER = "cloud".
+  # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true'
+    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_RUNNER == 'cloud'
     runs-on: ubuntu-24.04
-    # Up to 10 min of waiting for the images + up to 5 fresh-session block retries (waits of about 1, 3, 5, 8 and 10 min plus the
-    # time each fresh session needs). The step budget FLOW_STEP_LIMIT_MIN (95) decides how many of them still fit.
     timeout-minutes: 125
     steps:
       - uses: actions/checkout@v4
@@ -232,8 +373,6 @@ jobs:
           fi
           echo "Saved Flow session found"
 
-      # Browser history carried over between runs: only the small history files of the Chromium profile (no cookies, no passwords,
-      # no site storage, no caches). The login itself still comes from the saved session above.
       - name: Restore saved browser history
         uses: actions/cache/restore@v4
         with:
@@ -257,17 +396,11 @@ jobs:
           FLOW_ASPECT: ${{ vars.FLOW_ASPECT || '3:4' }}
           FLOW_COUNT: "1"
           FLOW_MODEL: ${{ vars.FLOW_MODEL || 'Nano Banana 2.1' }}
-          # Time budget of the whole step for the fresh-session block retries (run_shorts_flow.js skips a retry that would not fit).
-          # Kept 10 minutes below the step cap so collection, the cooldown pass and the uploads still finish.
           FLOW_STEP_LIMIT_MIN: "95"
           EXT_UI_WIDTH: "0"
           SHORTS_BLOCK_SESSIONS: ${{ vars.SHORTS_BLOCK_SESSIONS || '5' }}
           SHORTS_BLOCK_WAITS_S: ${{ vars.SHORTS_BLOCK_WAITS_S || '60,180,300,480,600' }}
         run: |
-          # The scenes wait is at most 10 minutes (hard cap in run_flow.js) and stops at once on Flow's "unusual activity" error.
-          # run_shorts_flow.js then starts a FRESH session (new browser, deleted profile, only the missing scenes) up to 5 times
-          # (time permitting), merges the images of all sessions into downloads/final, and the images are collected.
-          # The step cap is a little longer so collection and upload still finish.
           sed -i 's/"timeoutMinutes": *[0-9]*/"timeoutMinutes": 10/' config.json
           xvfb-run -a --server-args="-screen 0 1440x900x24" node run_shorts_flow.js
 
@@ -313,7 +446,7 @@ jobs:
           retention-days: 3
 
   make:
-    needs: [prepare, flow]
+    needs: [prepare, flow_laptop, flow]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -327,8 +460,6 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      # ffmpeg: the same cached static build as the prepare job (apt was very slow). Fonts: only the three small packages,
-      # kept as cached .deb files. See pipeline/setup_ffmpeg.sh and pipeline/setup_fonts.sh.
       - name: Cache ffmpeg
         uses: actions/cache@v4
         with:
@@ -348,7 +479,6 @@ jobs:
 
       - name: Install Python packages
         run: |
-          # Same two commands as the prepare job: CPU torch first, then everything else under the shared version pins.
           pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -c constraints.txt -r requirements.txt gradio_client
 
@@ -361,7 +491,6 @@ jobs:
           key: whisperx-large-v3-turbo-hi-v2
 
       - name: Get the prepared voice, word timing and tags
-        # Also after a failed Flow job. A missing artifact is not an error: the renderer then makes its own voice.
         if: needs.prepare.result == 'success' && needs.prepare.outputs.flow == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -369,9 +498,27 @@ jobs:
           name: flow-prep
           path: flow_in/prep
 
-      - name: Get Flow images
-        # Also after a failed Flow job: the images it did finish are still uploaded. A missing artifact is not an error.
-        if: needs.flow.result != 'skipped'
+      - name: Get Flow images from Google Drive (made on the laptop)
+        if: needs.flow_laptop.outputs.drive_ok == 'true'
+        continue-on-error: true
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_SRC: gdrive:${{ vars.DRIVE_FOLDER || 'FlowBatch' }}/${{ needs.flow_laptop.outputs.drive_sub }}
+        run: |
+          curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone.zip -d /tmp/rclone
+          RC="$(find /tmp/rclone -type f -name rclone | head -1)"
+          chmod +x "$RC"
+          umask 077
+          printf '%s' "$RCLONE_CONF" > /tmp/rclone.conf
+          mkdir -p flow_in/images
+          "$RC" copy "$DRIVE_SRC" flow_in/images --config /tmp/rclone.conf --retries 3 --verbose
+          rm -f /tmp/rclone.conf
+          echo "Images from Drive:"; ls -la flow_in/images
+
+      - name: Get Flow images (artifact)
+        # Cloud Flow job, or the laptop job when its Drive copy was not confirmed. A missing artifact is not an error.
+        if: needs.flow.result != 'skipped' || (needs.flow_laptop.result != 'skipped' && needs.flow_laptop.outputs.drive_ok != 'true')
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -419,7 +566,6 @@ jobs:
           BUFFER_YOUTUBE_CHANNEL_ID: ${{ vars.BUFFER_YOUTUBE_CHANNEL_ID || secrets.BUFFER_YOUTUBE_CHANNEL_ID }}
           BUFFER_INSTAGRAM_CHANNEL_ID: ${{ vars.BUFFER_INSTAGRAM_CHANNEL_ID || secrets.BUFFER_INSTAGRAM_CHANNEL_ID }}
           BUFFER_FACEBOOK_CHANNEL_ID: ${{ vars.BUFFER_FACEBOOK_CHANNEL_ID || secrets.BUFFER_FACEBOOK_CHANNEL_ID }}
-          # Cloudflare first; Hugging Face last because its credits can run out (HTTP 402). Override with the IMAGE_PROVIDER_ORDER variable.
           IMAGE_PROVIDER_ORDER: ${{ vars.IMAGE_PROVIDER_ORDER || 'cloudflare,pollinations,hfspace' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
@@ -438,7 +584,6 @@ jobs:
         run: |
           gh release create "hindi-video-${{ github.run_number }}" output/video.mp4 \
             --title "Hindi video ${{ github.run_number }}" --notes "Made by run ${{ github.run_id }}" || true
-          # keep only the 20 newest releases
           gh release list --limit 100 --json tagName --jq '.[20:][].tagName' | xargs -r -I{} gh release delete {} --yes --cleanup-tag || true
 
       - name: Save topic history
@@ -449,7 +594,6 @@ jobs:
           git add state/topic_history.json
           if git diff --cached --quiet; then echo "No history change"; exit 0; fi
           git commit -m "Update topic history (run ${{ github.run_id }})"
-          # Runs never overlap (concurrency group), so a rebase onto the latest main is always clean.
           for i in 1 2 3 4 5; do
             if git pull --rebase --autostash origin main && git push origin HEAD:main; then exit 0; fi
             sleep $((i * 5))
