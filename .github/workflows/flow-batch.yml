@@ -78,7 +78,7 @@ jobs:
       - name: Check that a saved login session exists
         run: |
           # Login = the saved Flow session ONLY (made by the Flow Manual Login or Flow Login Refresh workflow on this laptop). The project is the
-          # saved project or a NEW one created by the run itself. No cookie secret and no project variable are used any more.
+          # saved project or a NEW one created by the run itself. No project variable is used any more.
           if [ ! -s flow-batch/session/cookies.json ]; then
             echo "::error::No saved Flow login session on this laptop. Run the 'Flow Manual Login' workflow once, then run this again."
             exit 1
@@ -96,12 +96,15 @@ jobs:
           FLOW_MODEL: ${{ inputs.model }}
           # Time budget of the script for the up-to-5 unusual-activity retries (the job cap is 180 minutes).
           FLOW_STEP_LIMIT_MIN: "120"
+          # Cookies of the Flow Manual Login, copied from its "flow-cookies-secret" artifact into this repo secret. When the secret is empty
+          # the cookies of session/cookies.json on the laptop are used instead (see use_profile_session.js).
+          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
           # run_flow.js also scans (and empties) <home>/Downloads for images. On a personal laptop that would be YOUR Downloads folder,
           # so for this step only the home folder is a private empty folder inside the runner folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        # use_profile_session.js keeps the signed-in browser profile from Flow Manual Login (no clearCookies / cookie re-injection at start).
-        # Set FLOW_USE_PROFILE=off in the env above to get the old behaviour back.
+        # use_profile_session.js: browser profile first, then the cookies (secret or cookies.json); no automation switch.
+        # Set FLOW_USE_PROFILE=off or FLOW_STEALTH=off in the env above to get the old behaviour back.
         run: node -r ./use_profile_session.js run_flow.js
       - name: Upload valid images to Google Drive
         if: always()
