@@ -121,8 +121,9 @@ jobs:
           # so for this step only the home folder is a private empty folder inside the runner folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        # use_profile_session.js decides how the browser is reached (live / playwright / plain).
-        run: node -r ./use_profile_session.js run_flow.js
+        # use_profile_session.js decides how the browser is reached (live / playwright / plain). run_flow_patched.js is run_flow.js plus
+        # the failed-warm-up fixes (see its header); run_flow.js itself is unchanged.
+        run: node -r ./use_profile_session.js run_flow_patched.js
       - name: Upload valid images to Google Drive
         if: always()
         working-directory: flow-batch
