@@ -13,9 +13,12 @@
 //   plain      : like playwright, but the browser is started like manual_login.js (own process, CDP) and saves downloads itself.
 // FLOW_STEALTH=off : leave the Playwright launch options alone.   FLOW_USE_PROFILE=off : switch this whole file off.
 //
-// CHANGE (Dec 1, live mode): run_flow.js found the extension id from the FIRST service worker of the browser. In an attached browser that
-// was YouTube's service worker (from the browsing warm-up), so the extension page opened as chrome-extension://www.youtube.com/... and was
-// blocked. liveAttach() now finds the real ZAPI extension id itself and sets EXT_ID (which run_flow.js already honours).
+// CHANGES (Dec 1, live/plain mode):
+//  1. The extension id: run_flow.js took it from the FIRST service worker, which in an attached browser was YouTube's. liveAttach() now
+//     finds the real ZAPI extension id and sets EXT_ID (which run_flow.js already honours).
+//  2. The extension page's own security policy forbids unsafe-eval, so page.waitForFunction() on the extension tab failed ("Refused to
+//     evaluate a string as JavaScript") and the run reported "Start button stayed disabled". Every page that opens a chrome-extension://
+//     address now gets Page.setBypassCSP first (only those pages - the Flow tab is left alone).
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -75,6 +78,38 @@ async function sendDownloadFolder(browser, dlDir) {
   } catch (e) {
     console.log("Profile session: download folder not set over CDP:", String((e && e.message) || e).slice(0, 100));
   }
+}
+
+// Extension pages forbid unsafe-eval, and Playwright's waitForFunction needs it. Page.setBypassCSP is switched on for a page right before
+// it goes to a chrome-extension:// address (it applies to the next navigation). Never throws.
+function allowEvalOnExtensionPages(ctx) {
+  const wrap = (page) => {
+    if (page.__cspWrapped) return;
+    page.__cspWrapped = true;
+    const realGoto = page.goto.bind(page);
+    let done = false;
+    page.goto = async function (url, opts) {
+      if (!done && /^chrome-extension:\/\//.test(String(url || ""))) {
+        done = true;
+        try {
+          const s = await ctx.newCDPSession(page);
+          await s.send("Page.setBypassCSP", { enabled: true });
+          console.log("Profile session: extension page opened with the CSP bypass (needed for waitForFunction)");
+        } catch (e) {
+          console.log("Profile session: CSP bypass not set:", String((e && e.message) || e).slice(0, 100));
+        }
+      }
+      return realGoto(url, opts);
+    };
+  };
+  ctx.pages().forEach(wrap);
+  const realNewPage = ctx.newPage.bind(ctx);
+  ctx.newPage = async function (...a) {
+    const p = await realNewPage(...a);
+    wrap(p);
+    return p;
+  };
+  ctx.on("page", wrap);
 }
 
 // Extension id from a folder path, the way Chrome makes it for an unpacked extension (sha256 of the path, first 16 bytes, a-p letters).
@@ -157,6 +192,7 @@ async function liveAttach() {
   } catch (e) {
     console.log("Profile session: extension id search failed:", String((e && e.message) || e).slice(0, 120));
   }
+  allowEvalOnExtensionPages(ctx);
   return ctx;
 }
 
@@ -201,6 +237,7 @@ async function plainLaunch(userDataDir, options) {
     const found = await findExtensionId(port, browser, ctx);
     if (found) { process.env.EXT_ID = found.id; console.log("Profile session: ZAPI Flow extension id " + found.id + " (from " + found.how + ")"); }
   } catch (e) {}
+  allowEvalOnExtensionPages(ctx);
   return ctx;
 }
 
