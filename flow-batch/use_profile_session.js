@@ -1,8 +1,8 @@
 // Preloaded with:  node -r ./use_profile_session.js run_flow.js
 //
 // WHAT THE LOGS SHOWED: the Google session only works inside the browser that signed in. Every copy was rejected right after a good manual
-// login: the saved cookies.json, a cookie secret, and the profile folder opened by a NEW browser (the profile held SID and __Secure-1PSIDTS,
-// Google still sent the run to the sign-in page or to flow.google.com/about). So the most reliable way is to NOT start a new browser:
+// login: the saved cookies.json, a cookie secret, and the profile folder opened by a NEW browser. So the most reliable way is to NOT
+// start a new browser:
 //
 // FLOW_LAUNCH (set by the workflow input "browser_mode"):
 //   live       : (default of the workflow) attach over CDP to the browser that Flow Manual Login left open (port 9333, extension loaded,
@@ -12,11 +12,16 @@
 //                first and the cookies (secret FLOW_COOKIES_B64, else session/cookies.json) second.
 //   plain      : like playwright, but the browser is started like manual_login.js (own process, CDP) and saves downloads itself.
 // FLOW_STEALTH=off : leave the Playwright launch options alone.   FLOW_USE_PROFILE=off : switch this whole file off.
+//
+// CHANGE (Dec 1, live mode): run_flow.js found the extension id from the FIRST service worker of the browser. In an attached browser that
+// was YouTube's service worker (from the browsing warm-up), so the extension page opened as chrome-extension://www.youtube.com/... and was
+// blocked. liveAttach() now finds the real ZAPI extension id itself and sets EXT_ID (which run_flow.js already honours).
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
 const zlib = require("zlib");
+const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { chromium } = require("playwright");
 
@@ -72,6 +77,57 @@ async function sendDownloadFolder(browser, dlDir) {
   }
 }
 
+// Extension id from a folder path, the way Chrome makes it for an unpacked extension (sha256 of the path, first 16 bytes, a-p letters).
+function idFromPath(p) {
+  const h = crypto.createHash("sha256").update(Buffer.from(p, "utf16le")).digest().slice(0, 16);
+  return [...h].map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15))).join("");
+}
+
+// Finds the id of the ZAPI Flow extension in the attached browser. 1) EXT_ID already set, 2) an extension target the browser lists
+// (service worker or page, over /json/list and Target.getTargets), 3) the id Chrome would give the extension folder, checked by opening
+// chrome-extension://<id>/manifest.json in a temporary tab. Returns { id, how } or null.
+async function findExtensionId(port, browser, ctx) {
+  const pre = (process.env.EXT_ID || "").trim();
+  if (pre) return { id: pre, how: "EXT_ID variable" };
+  const re = /^chrome-extension:\/\/([a-p]{32})\//;
+  const mine = [];
+  for (let i = 0; i < 6; i++) {
+    try {
+      const list = await getJson("http://127.0.0.1:" + port + "/json/list");
+      for (const t of list) { const m = re.exec(t.url || ""); if (m) mine.push(m[1]); }
+    } catch (e) {}
+    try {
+      const s = await browser.newBrowserCDPSession();
+      const r = await s.send("Target.getTargets");
+      for (const t of (r.targetInfos || [])) { const m = re.exec(t.url || ""); if (m) mine.push(m[1]); }
+    } catch (e) {}
+    if (mine.length) break;
+    await sleep(500);
+  }
+  if (mine.length) {
+    const uniq = [...new Set(mine)];
+    if (uniq.length > 1) console.log("Profile session: several extensions are loaded (" + uniq.join(", ") + ") - taking the first");
+    return { id: uniq[0], how: "browser target list" };
+  }
+  // The extension's service worker is asleep, so it is not listed: work the id out from the folder and check it.
+  const extDir = path.resolve(__dirname, "extension", "zapi-flow");
+  const variants = new Set([extDir, extDir.replace(/\//g, "\\")]);
+  for (const v of [...variants]) { variants.add(v.charAt(0).toLowerCase() + v.slice(1)); variants.add(v.charAt(0).toUpperCase() + v.slice(1)); }
+  let tmp = null;
+  try {
+    tmp = await ctx.newPage();
+    for (const v of variants) {
+      const id = idFromPath(v);
+      try {
+        const resp = await tmp.goto("chrome-extension://" + id + "/manifest.json", { waitUntil: "domcontentloaded", timeout: 5000 });
+        if (resp && resp.ok()) return { id, how: "folder path (" + v + ")" };
+      } catch (e) {}
+    }
+  } catch (e) {
+  } finally { try { if (tmp) await tmp.close(); } catch (e) {} }
+  return null;
+}
+
 // LIVE: attach to the browser Flow Manual Login left open.
 async function liveAttach() {
   const port = parseInt(process.env.FLOW_LIVE_PORT || "9333", 10);
@@ -90,6 +146,17 @@ async function liveAttach() {
     try { await browser.close(); } catch (e) {}
   };
   console.log("Profile session: attached to the signed-in browser that Flow Manual Login left open (port " + port + "); downloads go to " + dlDir);
+  try {
+    const found = await findExtensionId(port, browser, ctx);
+    if (found) {
+      process.env.EXT_ID = found.id;
+      console.log("Profile session: ZAPI Flow extension id " + found.id + " (from " + found.how + ")");
+    } else {
+      console.log("::warning::Profile session: could not find the ZAPI Flow extension in the open browser - was it started by Flow Manual Login with the extension loaded?");
+    }
+  } catch (e) {
+    console.log("Profile session: extension id search failed:", String((e && e.message) || e).slice(0, 120));
+  }
   return ctx;
 }
 
@@ -130,6 +197,10 @@ async function plainLaunch(userDataDir, options) {
     try { if (child.exitCode === null) child.kill(); } catch (e) {}
   };
   console.log("Profile session: browser started like manual login (own process, port " + port + "); downloads go to " + dlDir);
+  try {
+    const found = await findExtensionId(port, browser, ctx);
+    if (found) { process.env.EXT_ID = found.id; console.log("Profile session: ZAPI Flow extension id " + found.id + " (from " + found.how + ")"); }
+  } catch (e) {}
   return ctx;
 }
 
