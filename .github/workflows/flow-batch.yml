@@ -35,6 +35,13 @@ on:
           - live
           - playwright
           - plain
+      window_mode:
+        description: "hidden = the real Chrome runs off-screen in the background, you can use the laptop (default). visible = a normal window, to watch the run (live mode only)"
+        type: choice
+        default: hidden
+        options:
+          - hidden
+          - visible
   push:
     # Editing flow-batch/trigger-test.txt starts one run. On laptop-runner it uses prompts/stickman5.json (portrait, x1, Nano Banana Lite,
     # live); on main it keeps using prompts/doodle5.txt.
@@ -96,6 +103,10 @@ jobs:
       - name: Make sure the signed-in browser is open (reopens it after a reboot or a closed window)
         if: ${{ (inputs.browser_mode || 'live') == 'live' }}
         working-directory: flow-batch
+        env:
+          # hidden (default): real Chrome is started off-screen with switches that stop Chrome from throttling a window you cannot see.
+          # An already open browser is closed once and started again with them. visible: a normal window, nothing is closed.
+          FLOW_WINDOW: ${{ inputs.window_mode || 'hidden' }}
         # No HOME override here: the browser must see the real Windows home folder. Fails with "Session expired" only when Google
         # signed the login out - that is the only time Flow Manual Login has to be run again.
         run: node ensure_browser.js
