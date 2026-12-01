@@ -91,6 +91,12 @@ jobs:
             exit 1
           fi
           echo "Saved Flow session found"
+      - name: Make sure the signed-in browser is open (reopens it after a reboot or a closed window)
+        if: ${{ (inputs.browser_mode || 'live') == 'live' }}
+        working-directory: flow-batch
+        # No HOME override here: the browser must see the real Windows home folder. Fails with "Session expired" only when Google
+        # signed the login out - that is the only time Flow Manual Login has to be run again.
+        run: node ensure_browser.js
       - name: Clear the results of the previous run
         # The runner folder is kept between runs; old images must never be mixed into this run.
         run: rm -rf flow-batch/downloads flow-batch/debug
