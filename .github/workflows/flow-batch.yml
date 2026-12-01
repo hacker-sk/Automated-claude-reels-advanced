@@ -36,7 +36,9 @@ on:
           - playwright
           - plain
   push:
-    branches: [main]
+    # Editing flow-batch/trigger-test.txt starts one run. On laptop-runner it uses prompts/stickman5.json (portrait, x1, Nano Banana Lite,
+    # live); on main it keeps using prompts/doodle5.txt.
+    branches: [main, laptop-runner]
     paths:
       - "flow-batch/trigger-test.txt"
   # PAUSED 2026-11-30 (same as on main): switch it back on only after the laptop runs work. Remove the two "# " at the start of the
@@ -103,10 +105,10 @@ jobs:
       - name: Run Flow batch
         working-directory: flow-batch
         env:
-          PROMPTS_FILE: ${{ github.event_name == 'push' && 'prompts/doodle5.txt' || inputs.prompts_file }}
-          FLOW_ASPECT: ${{ inputs.aspect }}
-          FLOW_COUNT: ${{ inputs.count }}
-          FLOW_MODEL: ${{ inputs.model }}
+          PROMPTS_FILE: ${{ github.event_name == 'push' && (github.ref_name == 'laptop-runner' && 'prompts/stickman5.json' || 'prompts/doodle5.txt') || inputs.prompts_file }}
+          FLOW_ASPECT: ${{ inputs.aspect || 'portrait' }}
+          FLOW_COUNT: ${{ inputs.count || '1' }}
+          FLOW_MODEL: ${{ inputs.model || 'Nano Banana Lite' }}
           FLOW_LAUNCH: ${{ inputs.browser_mode || 'live' }}
           # The address Flow opens at today (the same one Flow Manual Login signs in at, and the one a phone opens). config.json still has the
           # old labs.google/fx/tools/flow address, which only redirects here.
