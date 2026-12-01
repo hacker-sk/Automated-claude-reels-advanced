@@ -92,6 +92,28 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install chromium
+      - name: Get rclone for the Google Drive upload (only when missing)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          # rclone is downloaded once into flow-batch\tools (no admin rights needed) and put on PATH for the later steps.
+          if (-not $env:RCLONE_CONF) { Write-Host "RCLONE_CONF is not set - rclone is not needed yet"; exit 0 }
+          if (Get-Command rclone -ErrorAction SilentlyContinue) { Write-Host "rclone found on this laptop"; exit 0 }
+          $dir = Join-Path $env:GITHUB_WORKSPACE "flow-batch\tools"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if (-not (Test-Path "$dir\rclone.exe")) {
+            $zip = Join-Path $env:RUNNER_TEMP "rclone.zip"
+            $tmp = Join-Path $env:RUNNER_TEMP "rclone-unzipped"
+            Invoke-WebRequest -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" -OutFile $zip
+            if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $exe = Get-ChildItem -Path $tmp -Recurse -Filter rclone.exe | Select-Object -First 1
+            Copy-Item $exe.FullName "$dir\rclone.exe"
+            Write-Host "rclone downloaded to $dir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ascii
       - name: Check that a saved login session exists
         run: |
           # Login = the signed-in browser left open by Flow Manual Login (mode live), or the saved session files of that login.
@@ -135,23 +157,15 @@ jobs:
         # use_profile_session.js decides how the browser is reached (live / playwright / plain). run_flow_patched.js is run_flow.js plus
         # the failed-warm-up fixes (see its header); run_flow.js itself is unchanged.
         run: node -r ./use_profile_session.js run_flow_patched.js
-      - name: Upload valid images to Google Drive
+      - name: Upload valid images to Google Drive (and check the copy)
+        id: drive
         if: always()
         working-directory: flow-batch
         env:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
-        run: |
-          if [ -z "$RCLONE_CONF" ]; then echo "::warning::RCLONE_CONF not set - images will NOT be uploaded to Google Drive (artifact only)"; exit 0; fi
-          if [ -z "$(ls -A downloads/final 2>/dev/null)" ]; then echo "No valid images to upload"; exit 0; fi
-          if ! command -v rclone >/dev/null 2>&1; then echo "::warning::rclone is not installed on this laptop - skipping the Drive upload (images are still in the run artifact)"; exit 0; fi
-          mkdir -p debug
-          CONF="$RUNNER_TEMP/rclone-flow.conf"
-          trap 'rm -f "$CONF"' EXIT
-          printf '%s' "$RCLONE_CONF" > "$CONF"
-          DEST="gdrive:${DRIVE_FOLDER:-FlowBatch}/$(date -u +%F-%H%M)"
-          rclone copy downloads/final "$DEST" --config "$CONF" --verbose
-          rclone ls "$DEST" --config "$CONF" | tee debug/drive-listing.txt
+        # Result: Drive > <DRIVE_FOLDER or FlowBatch> > <date-time>. Sets the output verified=true only when every file is on Drive.
+        run: node drive_upload.js "$(date -u +%F-%H%M)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -159,3 +173,11 @@ jobs:
           path: |
             flow-batch/downloads
             flow-batch/debug
+          retention-days: 7
+      - name: Free laptop space (only after the Drive copy is verified)
+        # The images are deleted from this laptop ONLY when drive_upload.js confirmed that all of them are on Google Drive. Otherwise they
+        # stay here (the next run clears them anyway).
+        if: always() && steps.drive.outputs.verified == 'true'
+        run: |
+          rm -rf flow-batch/downloads
+          echo "Deleted the local images (they are on Google Drive and in the run artifact)."
