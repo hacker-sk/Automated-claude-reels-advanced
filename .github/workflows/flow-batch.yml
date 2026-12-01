@@ -27,13 +27,22 @@ on:
       model:
         description: Flow image model (name as shown in Flow, partial is fine)
         default: Nano Banana Lite
+      browser_mode:
+        description: "live = use the signed-in browser that Flow Manual Login left open (recommended). playwright / plain = start a new browser (copies of the session were rejected by Google in tests)"
+        type: choice
+        default: live
+        options:
+          - live
+          - playwright
+          - plain
   push:
-    branches: [main]
+    # Editing flow-batch/trigger-test.txt starts one run. On laptop-runner it uses prompts/stickman5.json (portrait, x1, Nano Banana Lite,
+    # live); on main it keeps using prompts/doodle5.txt.
+    branches: [main, laptop-runner]
     paths:
       - "flow-batch/trigger-test.txt"
-  # PAUSED 2026-11-30: the nightly run is switched off while the Flow login is moved to the home laptop (the GitHub-hosted runs keep
-  # getting "unusual activity" from Google, and every failed run counts against the account). To switch it back on, remove the two "# "
-  # at the start of the next two lines.
+  # PAUSED 2026-11-30 (same as on main): switch it back on only after the laptop runs work. Remove the two "# " at the start of the
+  # next two lines.
   # schedule:
   #   - cron: "30 2 * * *"
 concurrency:
@@ -41,69 +50,79 @@ concurrency:
   cancel-in-progress: false
 jobs:
   run:
-    runs-on: ubuntu-latest
+    # Runs on the home laptop (self-hosted runner) so Google sees the home IP and one persistent browser profile / session folder
+    # instead of a fresh GitHub datacentre VM every time. The runner folder is kept between runs (checkout clean: false), so
+    # flow-batch/profile, flow-batch/session, flow-batch/extension and flow-batch/node_modules all survive.
+    runs-on: self-hosted
     timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows (installed with Git for Windows); the first step makes sure it is Git's bash and not the WSL one
+    env:
+      # Browser download kept inside the runner folder, so it does not depend on the user's home folder.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
     steps:
-      - name: Check configuration
-        env:
-          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+      - name: Use Git Bash (not the WSL bash) on Windows
+        if: runner.os == 'Windows'
+        shell: powershell
         run: |
-          # Login = the saved Flow session ONLY (made by the Flow Login Refresh workflow, refreshed by every run). The project is the saved
-          # project or a NEW one created by the run itself. No cookie secret and no project variable are used any more.
-          [ -z "$RCLONE_CONF" ] && echo "::warning::RCLONE_CONF not set - images will NOT be uploaded to Google Drive (artifact only)"
-          echo "Configuration checked"
+          # Windows has a bash.exe in System32 that is only the WSL launcher; without a Linux installed it fails with
+          # "wsl.exe --list ... exit code 1". Put Git for Windows' bash first for all later steps.
+          $git = "C:\Program Files\Git"
+          if (-not (Test-Path "$git\bin\bash.exe")) { throw "Git for Windows not found in $git - install it from git-scm.com/download/win, or change this step to the folder where Git is installed." }
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\usr\bin" -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value "$git\bin" -Encoding ascii
       - uses: actions/checkout@v4
+        with:
+          clean: false
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Download ZAPI Flow extension
-        run: |
-          EXT_ID=debadkiomlbdambamdpdlgdkgnedcjil
-          DEST=flow-batch/extension/zapi-flow
-          if [ ! -f "$DEST/manifest.json" ]; then
-            mkdir -p "$DEST"
-            curl -fsSL -o /tmp/zapi.crx "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=126.0&acceptformat=crx2,crx3&x=id%3D${EXT_ID}%26uc"
-            unzip -o -q /tmp/zapi.crx -d "$DEST" || test -f "$DEST/manifest.json"
-          fi
-          rm -rf "$DEST/_metadata"
-          grep -m1 '"version"' "$DEST/manifest.json"
-          ls "$DEST" | head -30
+      - name: Download ZAPI Flow extension (only when missing)
+        run: node flow-batch/get_extension.js
       - name: Install dependencies
         working-directory: flow-batch
         run: |
-          npm install
-          npx playwright install --with-deps chromium
-          sudo apt-get install -y xvfb rclone
-      - name: Restore saved Flow session
-        uses: actions/cache/restore@v4
-        with:
-          path: flow-batch/session
-          key: flow-session-${{ github.run_id }}
-          restore-keys: |
-            flow-session-
+          npm install --no-audit --no-fund
+          npx playwright install chromium
       - name: Check that a saved login session exists
         run: |
+          # Login = the signed-in browser left open by Flow Manual Login (mode live), or the saved session files of that login.
           if [ ! -s flow-batch/session/cookies.json ]; then
-            echo "::error::No saved Flow login session. Run the 'Flow Login Refresh' workflow once, then run this again."
+            echo "::error::No saved Flow login session on this laptop. Run the 'Flow Manual Login' workflow once, then run this again."
             exit 1
           fi
           echo "Saved Flow session found"
+      - name: Make sure the signed-in browser is open (reopens it after a reboot or a closed window)
+        if: ${{ (inputs.browser_mode || 'live') == 'live' }}
+        working-directory: flow-batch
+        # No HOME override here: the browser must see the real Windows home folder. Fails with "Session expired" only when Google
+        # signed the login out - that is the only time Flow Manual Login has to be run again.
+        run: node ensure_browser.js
+      - name: Clear the results of the previous run
+        # The runner folder is kept between runs; old images must never be mixed into this run.
+        run: rm -rf flow-batch/downloads flow-batch/debug
       - name: Run Flow batch
         working-directory: flow-batch
         env:
-          PROMPTS_FILE: ${{ github.event_name == 'push' && 'prompts/doodle5.txt' || inputs.prompts_file }}
-          FLOW_ASPECT: ${{ inputs.aspect }}
-          FLOW_COUNT: ${{ inputs.count }}
-          FLOW_MODEL: ${{ inputs.model }}
+          PROMPTS_FILE: ${{ github.event_name == 'push' && (github.ref_name == 'laptop-runner' && 'prompts/stickman5.json' || 'prompts/doodle5.txt') || inputs.prompts_file }}
+          FLOW_ASPECT: ${{ inputs.aspect || 'portrait' }}
+          FLOW_COUNT: ${{ inputs.count || '1' }}
+          FLOW_MODEL: ${{ inputs.model || 'Nano Banana Lite' }}
+          FLOW_LAUNCH: ${{ inputs.browser_mode || 'live' }}
+          # The address Flow opens at today (the same one Flow Manual Login signs in at, and the one a phone opens). config.json still has the
+          # old labs.google/fx/tools/flow address, which only redirects here.
+          FLOW_URL: https://flow.google.com/
           # Time budget of the script for the up-to-5 unusual-activity retries (the job cap is 180 minutes).
           FLOW_STEP_LIMIT_MIN: "120"
-        run: xvfb-run -a --server-args="-screen 0 1440x900x24" node run_flow.js
-      - name: Save refreshed Flow session
-        if: always() && hashFiles('flow-batch/session/cookies.json') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: flow-batch/session
-          key: flow-session-${{ github.run_id }}-${{ github.run_attempt }}
+          # Only used by browser_mode playwright / plain (a copy of the cookies; Google rejected such copies in tests).
+          FLOW_COOKIES_B64: ${{ secrets.FLOW_COOKIES_B64 }}
+          # run_flow.js also scans (and empties) <home>/Downloads for images. On a personal laptop that would be YOUR Downloads folder,
+          # so for this step only the home folder is a private empty folder inside the runner folder.
+          HOME: ${{ github.workspace }}/flow-batch/home
+          USERPROFILE: ${{ github.workspace }}/flow-batch/home
+        # use_profile_session.js decides how the browser is reached (live / playwright / plain).
+        run: node -r ./use_profile_session.js run_flow.js
       - name: Upload valid images to Google Drive
         if: always()
         working-directory: flow-batch
@@ -111,13 +130,16 @@ jobs:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: |
-          if [ -z "$RCLONE_CONF" ]; then echo "RCLONE_CONF not set - skipping Drive upload"; exit 0; fi
+          if [ -z "$RCLONE_CONF" ]; then echo "::warning::RCLONE_CONF not set - images will NOT be uploaded to Google Drive (artifact only)"; exit 0; fi
           if [ -z "$(ls -A downloads/final 2>/dev/null)" ]; then echo "No valid images to upload"; exit 0; fi
-          mkdir -p ~/.config/rclone
-          printf '%s' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
-          DEST="gdrive:${DRIVE_FOLDER:-FlowBatch}/$(date +%F-%H%M)"
-          rclone copy downloads/final "$DEST" --verbose
-          rclone ls "$DEST" | tee debug/drive-listing.txt
+          if ! command -v rclone >/dev/null 2>&1; then echo "::warning::rclone is not installed on this laptop - skipping the Drive upload (images are still in the run artifact)"; exit 0; fi
+          mkdir -p debug
+          CONF="$RUNNER_TEMP/rclone-flow.conf"
+          trap 'rm -f "$CONF"' EXIT
+          printf '%s' "$RCLONE_CONF" > "$CONF"
+          DEST="gdrive:${DRIVE_FOLDER:-FlowBatch}/$(date -u +%F-%H%M)"
+          rclone copy downloads/final "$DEST" --config "$CONF" --verbose
+          rclone ls "$DEST" --config "$CONF" | tee debug/drive-listing.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
