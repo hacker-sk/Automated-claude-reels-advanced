@@ -1,7 +1,8 @@
 // Cooldown / warm-up helpers for run_flow.js.
 // Before the real images, Flow gets 2-3 throwaway generations, EACH with its own random settings taken from the Flow settings panel
-// (ratio, model, thinking level, image count x1-x4). They are never kept. Afterwards run_flow.js switches Flow back to the wanted
-// settings, like a person would.
+// (ratio, model, thinking level, image count x1-x4) and its OWN randomly built prompt (no fixed prompt list: subject + place + style +
+// light are combined at random, so two runs almost never send the same text). They are never kept. Afterwards run_flow.js switches
+// Flow back to the wanted settings, like a person would.
 const { resolveAspect } = require("./flow_helpers");
 
 function esc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
@@ -11,20 +12,25 @@ function looseModelRe(model) {
   return new RegExp(String(model).trim().split(/\s+/).map(esc).join(".{0,12}?"), "i");
 }
 
-const PROMPTS = [
-  "a red apple on a wooden table, soft daylight",
-  "a small paper boat floating on calm water",
-  "a cozy reading chair next to a window, watercolor style",
-  "a lone lighthouse on a rocky coast at sunset",
-  "a bowl of oranges on a kitchen counter",
-  "a bicycle leaning against a brick wall",
-  "a cup of tea with steam rising, close up",
-  "a green hill with a single tree under a blue sky",
-  "a sleeping cat on a sunny windowsill",
-  "a stack of old books on a desk with a lamp",
-  "a wooden bridge over a quiet stream in autumn",
-  "a hot air balloon above a field of flowers"
+// ---- Random throwaway prompts: built fresh from parts every time, never from a fixed list of whole prompts. ----
+const SUBJECTS = ["a red apple", "a small paper boat", "a cozy reading chair", "a lone lighthouse", "a bowl of oranges", "a bicycle", "a cup of tea with steam rising", "a single oak tree", "a sleeping cat", "a stack of old books", "a wooden bridge", "a hot air balloon", "a pair of rain boots", "a coffee pot on a stove", "a snowy cabin", "a fishing boat", "a field of sunflowers", "a vintage camera", "a potted cactus", "a street lamp", "a red umbrella", "a flock of birds", "a mountain trail", "a small windmill", "a picnic basket", "a garden gate", "a glass jar of fireflies", "a quiet train station", "a market stall of fruit", "a paper kite", "a row of colorful houses", "a rowing boat", "a wooden swing", "a tiny greenhouse", "a stone well", "a snow-covered bench", "a desk with a lamp and a notebook", "a violin on a chair", "a puppy on a doorstep", "a basket of fresh bread", "a lantern", "a bowl of soup", "a pair of old shoes", "a stack of pancakes", "a toy sailboat", "a fox in tall grass", "a clock tower", "a canoe", "a vase of wildflowers", "a campfire"];
+const SETTINGS = ["on a wooden table", "by a calm lake", "on a rocky coast", "in a quiet village", "next to a window", "in an autumn forest", "on a sunny hillside", "in a misty valley", "on a city rooftop", "beside a stream", "in an empty field", "under a starry sky", "on a snowy hill", "in a small courtyard", "at the end of a pier", "near an old stone wall", "in a sunlit meadow", "on a cobblestone street", "beside a mountain path", "in a cozy kitchen", "on a quiet beach", "in a small garden", "at the edge of a forest"];
+const STYLES = ["watercolor style", "soft pencil sketch", "flat vector illustration", "oil painting", "paper cut-out style", "simple line art", "pastel colors", "realistic photo", "digital illustration", "ink drawing", "low-poly style", "storybook illustration", "minimal poster style", "cartoon style", "chalk drawing"];
+const LIGHTS = ["soft daylight", "golden hour light", "at sunset", "at dawn", "in moonlight", "under an overcast sky", "warm lamp light", "bright midday sun", "on a foggy morning", "just after rain"];
+const TEMPLATES = [
+  (s, p, y, l) => s + " " + p + ", " + l,
+  (s, p, y, l) => s + " " + p + ", " + y,
+  (s, p, y, l) => s + " " + p + ", " + l + ", " + y,
+  (s, p, y, l) => y + ": " + s + " " + p,
+  (s, p, y, l) => s + ", " + y + ", " + l,
+  (s, p, y, l) => "close up of " + s + " " + p,
+  (s, p, y, l) => s + " " + p
 ];
+
+function randomPrompt() {
+  const pickOne = (a) => a[Math.floor(Math.random() * a.length)];
+  return pickOne(TEMPLATES)(pickOne(SUBJECTS), pickOne(SETTINGS), pickOne(STYLES), pickOne(LIGHTS));
+}
 
 // Old helper (kept): a random { aspect, model } that differs from the wanted ratio (always) and the wanted model (when the list allows it).
 // `tried` = picks already used, never repeated. Returns null when nothing is left.
@@ -60,11 +66,12 @@ function chooseWarmup(opts) {
   return null;
 }
 
-// n different random one-line prompts.
+// n different, freshly built random one-line prompts (subject + place + style + light in a random sentence shape).
 function pickCooldownPrompts(n) {
-  const a = PROMPTS.slice();
-  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
-  return a.slice(0, Math.max(1, n));
+  const want = Math.max(1, n);
+  const seen = new Set();
+  for (let i = 0; i < 200 && seen.size < want; i++) seen.add(randomPrompt());
+  return Array.from(seen);
 }
 
 module.exports = { chooseCooldown, chooseWarmup, pickCooldownPrompts, looseModelRe };

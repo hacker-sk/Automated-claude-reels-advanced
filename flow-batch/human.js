@@ -10,7 +10,7 @@
 //   - the cursor NEVER moves on its own: there is no idle drift any more (removed, it looked like a script wandering over a page that
 //     nobody was using). The mouse only moves as part of a click, the fresh-Library step or the history warm-up.
 //   - a one-time "fresh Library" step right after the Flow project loads (see fresh_library.js)
-//   - a one-time browsing-history warm-up in the same browser, before Flow opens (warmHistory below)
+//   - a one-time browsing-history warm-up in the same browser, before Flow opens (warmHistory below, sites from warm_sites.js)
 //   - a one-time "Random delay" 10-25 sec setup in the ZAPI extension panel, right after it opens (see ext_delay.js)
 //   - the ZAPI extension tab gets the narrow side-panel width (400 px) like in a real Chrome (run_flow.js reads EXT_UI_WIDTH)
 // One line "Human layer summary: ..." is printed when the browser closes (clicks, detours, overshoots, wiggles).
@@ -219,13 +219,14 @@ function patchProtos(page) {
   }
 }
 
-// One-time browsing-history warm-up in the same browser, before Flow opens: a few ordinary sites with a pause and some mouse
-// movement on each, so the profile is not completely empty. Runs without cookies (the Flow login is added afterwards).
+// One-time browsing-history warm-up in the same browser, before Flow opens: 2 to 4 random image/art/design sites (warm_sites.js)
+// with a pause, some mouse movement and a few scrolls on each, so the profile is not completely empty. Runs without cookies (the Flow login is added afterwards).
 // Best effort: a site that does not load is skipped, nothing here can stop the run.
 // The cursor position after the last site is remembered, so the Flow page continues from there.
 async function warmHistory(ctx) {
   if (process.env.FLOW_HISTORY === "off") return;
-  const sites = ["https://www.google.com/", "https://en.wikipedia.org/wiki/Main_Page", "https://www.youtube.com/"];
+  const sites = require("./warm_sites").pickSites(); // 2 to 4 different image/art/design sites, picked at random every run
+  console.log("Browsing history warm-up: " + sites.length + " site(s): " + sites.map((u) => { try { return new URL(u).hostname; } catch (e) { return u; } }).join(", "));
   let page = null;
   try {
     page = await ctx.newPage();
@@ -234,6 +235,8 @@ async function warmHistory(ctx) {
         await page.goto(u, { waitUntil: "domcontentloaded", timeout: 20000 });
         await pause(1500, 3500);
         await wander(page);
+        const scrolls = 1 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < scrolls; i++) { await page.mouse.wheel(0, rand(250, 700)); await pause(500, 1600); }
         await pause(800, 2000);
       } catch (e) { /* skip this site */ }
     }
