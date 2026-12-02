@@ -27,6 +27,14 @@
 //   8. download-check     : the "Saved ..." line only appears when the file really exists; otherwise a ::warning:: names the lost file.
 //   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (its Stop button,
 //                           best effort), so it does not keep sending generate requests into a blocked page during the long wait.
+//  11. block-waits        : after a block the retries waited only 2, 5.5, 8 and 11 minutes and EVERY retry was blocked again at its first
+//                           prompt (5 blocks in 45 minutes in one run). The waits are now 25-30 min, 40-50 min, then 50-60 min, so a
+//                           flagged session is left alone for a long time instead of being tried again every few minutes. A retry that
+//                           does not fit into the step time budget is skipped (existing rule), the other scenes use the fallback provider.
+//  12. keep-chrome-open   : the old Flow tab is closed at the start ("closed 1 old Flow/extension tab(s)") and the batch closed its own tabs at
+//                           the end, so the signed-in Chrome had NO tab left and quit ("Chrome stays open" was not true: the next batch
+//                           found no browser on port 9333 and was lost). Now one blank tab is left and the run only disconnects.
+//                           FLOW_KEEP_CHROME=off switches this off.
 //  10. wait-jitter        : the fixed 8 s / 12 s waits around reloads and the Start click get a random spread of -20% to +30%, so the
 //                           timing of the actions is not identical every time.
 const fs = require("fs");
@@ -211,6 +219,37 @@ const patches = [
     to: J([
       "        await flow.screenshot({ path: path.join(DEBUG_DIR, \"blocked.png\") }).catch(() => {});",
       "        await stopExtensionQueue();"
+    ])
+  },
+  {
+    name: "block-waits",
+    from: "const BLOCK_WAITS_S = [[90, 150], [240, 360], [360, 540], [480, 720], [600, 900]]; // seconds to wait before retry 1..5",
+    to: "const BLOCK_WAITS_S = [[1500, 1800], [2400, 3000], [3000, 3600], [3000, 3600], [3000, 3600]]; // seconds to wait before retry 1..5 (long: short waits were blocked again every time)"
+  },
+  {
+    name: "keep-chrome-open",
+    from: "  await context.close();",
+    to: J([
+      "  {",
+      "    // Attached (live) Chrome quits when its LAST tab closes. Leave one blank tab open and only disconnect (for a CDP browser,",
+      "    // browser.close() ends the connection, not Chrome). A browser that Playwright started itself is closed as before.",
+      "    let kept = false;",
+      "    try {",
+      "      const br = typeof context.browser === \"function\" ? context.browser() : null;",
+      "      if (br && (process.env.FLOW_KEEP_CHROME || \"\").toLowerCase() !== \"off\") {",
+      "        const pgs = context.pages().filter((p) => !p.isClosed());",
+      "        const keep = pgs[0] || null;",
+      "        if (keep) {",
+      "          await keep.goto(\"about:blank\").catch(() => {});",
+      "          for (const p of pgs) { if (p !== keep) await p.close().catch(() => {}); }",
+      "          await br.close();",
+      "          kept = true;",
+      "          console.log(\"Chrome kept open: one blank tab left, this run only disconnected\");",
+      "        }",
+      "      }",
+      "    } catch (e) { console.log(\"Keep-open step failed, closing the usual way:\", String(e && e.message).slice(0, 100)); }",
+      "    if (!kept) await context.close();",
+      "  }"
     ])
   }
 ];
