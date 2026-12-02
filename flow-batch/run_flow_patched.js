@@ -17,12 +17,18 @@
 //   6. download-behavior  : (live/attached browser only) images were generated but never matched to scenes. use_profile_session.js sets
 //                           Chrome's download mode to "allow" in the download folder. In that mode Chrome saves every file under the
 //                           name the server suggests ("unnamed.webp") and each new image OVERWRITES the previous one, so only the last
-//                           image survives and it carries no [sNN] tag. Playwright's own copy then fails with ENOENT (its artifact file
-//                           was never written). Now Chrome is switched to "allowAndName": every download is a separate file named by
-//                           its GUID in downloads/raw. FLOW_DL_FIX=off skips this fix.
-//   7. download-recover   : when download.saveAs fails with ENOENT, the GUID from the error message is used to find the file Chrome
-//                           wrote in downloads/raw and it is copied to the scene-tagged name ("<time>-[s01]_....jpg").
+//                           image survives and it carries no [sNN] tag. Now Chrome is switched to "allowAndName": every download is a
+//                           separate file named by its GUID in downloads/raw. FLOW_DL_FIX=off skips this fix.
+//   7. download-first-step: in that mode Playwright's own copy of the download is never written, so download.saveAs always failed with
+//                           ENOENT and the image only got its scene-tagged name in a second, "recovered" step. Now the GUID is read
+//                           from download.path() and the file Chrome wrote in downloads/raw is copied to the scene-tagged name
+//                           ("<time>-[s01]_....jpg") in the FIRST step, with no failed save and no error line. saveAs and the old
+//                           ENOENT recovery stay as fallbacks.
 //   8. download-check     : the "Saved ..." line only appears when the file really exists; otherwise a ::warning:: names the lost file.
+//   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (its Stop button,
+//                           best effort), so it does not keep sending generate requests into a blocked page during the long wait.
+//  10. wait-jitter        : the fixed 8 s / 12 s waits around reloads and the Start click get a random spread of -20% to +30%, so the
+//                           timing of the actions is not identical every time.
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -134,20 +140,37 @@ const patches = [
     ])
   },
   {
-    name: "download-recover",
+    name: "download-first-step",
     from: "    await d.saveAs(target).catch((e) => console.log(\"download save failed:\", e.message));",
     to: J([
-      "    await d.saveAs(target).catch((e) => {",
-      "      console.log(\"download save failed:\", e.message);",
-      "      try {",
-      "        const mm = /copyfile '([^']+)'/.exec(String(e.message));",
-      "        const guid = mm ? path.win32.basename(mm[1]) : \"\";",
-      "        for (const dir of [RAW_DIR, DL_DIR]) {",
-      "          const c = guid ? path.join(dir, guid) : \"\";",
-      "          if (c && fs.existsSync(c)) { fs.copyFileSync(c, target); console.log(\"download recovered from \" + c); return; }",
-      "        }",
-      "      } catch (e2) {}",
-      "    });"
+      "    // FIRST step, no failed save before it: Chrome wrote the file as downloads/raw/<GUID> (Playwright's own copy does not exist, so",
+      "    // saveAs would fail with ENOENT). The GUID comes from Playwright's artifact path; the file is copied straight to its tagged name.",
+      "    let placed = \"\";",
+      "    try {",
+      "      let art = \"\";",
+      "      try { art = String((await d.path()) || \"\"); } catch (e0) {}",
+      "      const guid = art ? path.win32.basename(art) : \"\";",
+      "      const cands = [];",
+      "      if (art) cands.push(art);",
+      "      if (guid) for (const dir of [RAW_DIR, DL_DIR]) cands.push(path.join(dir, guid));",
+      "      for (const c of cands) {",
+      "        if (c && fs.existsSync(c) && fs.statSync(c).size > 0) { fs.copyFileSync(c, target); placed = c; break; }",
+      "      }",
+      "    } catch (e1) {}",
+      "    if (!placed) {",
+      "      // Fallbacks (unchanged): Playwright's own save, then the GUID taken from its ENOENT message.",
+      "      await d.saveAs(target).catch((e) => {",
+      "        console.log(\"download save failed:\", e.message);",
+      "        try {",
+      "          const mm = /copyfile '([^']+)'/.exec(String(e.message));",
+      "          const guid = mm ? path.win32.basename(mm[1]) : \"\";",
+      "          for (const dir of [RAW_DIR, DL_DIR]) {",
+      "            const c = guid ? path.join(dir, guid) : \"\";",
+      "            if (c && fs.existsSync(c)) { fs.copyFileSync(c, target); console.log(\"download recovered from \" + c); return; }",
+      "          }",
+      "        } catch (e2) {}",
+      "      });",
+      "    }"
     ])
   },
   {
@@ -156,6 +179,38 @@ const patches = [
     to: J([
       "    if (!fs.existsSync(target)) console.log(\"::warning::Download NOT on disk (image lost): \" + path.basename(target));",
       "    else console.log(\"Saved\", path.basename(target), own ? \"(extension's own name)\" : \"(no extension name found)\");"
+    ])
+  },
+  {
+    name: "block-stop-queue (function)",
+    from: "  // ZAPI FLOW: one prompt per line",
+    to: J([
+      "  // Flow blocked this session: stop the extension's queue at once, so it does not keep sending generate requests into a blocked page",
+      "  // while the run waits. Best effort: presses a visible Stop / Cancel / Abort button of the extension page, if it has one.",
+      "  async function stopExtensionQueue() {",
+      "    try {",
+      "      if (!ui || ui.isClosed()) return;",
+      "      const btn = ui.locator(\"button:visible\").filter({ hasText: /(stop|cancel|abort)/i }).first();",
+      "      if (await btn.count()) {",
+      "        await btn.click({ timeout: 3000 });",
+      "        console.log(\"Block: extension queue stopped with its Stop button\");",
+      "        await ui.waitForTimeout(1500);",
+      "      } else {",
+      "        const labels = await ui.locator(\"button:visible\").allInnerTexts().catch(() => []);",
+      "        console.log(\"Block: no Stop button found in the extension page (buttons: \" + labels.map((s) => s.trim().slice(0, 20)).join(\" | \") + \") - its queue may keep running\");",
+      "      }",
+      "    } catch (e) { console.log(\"Block: could not stop the extension queue:\", String(e && e.message).slice(0, 100)); }",
+      "  }",
+      "",
+      "  // ZAPI FLOW: one prompt per line"
+    ])
+  },
+  {
+    name: "block-stop-queue (call)",
+    from: "        await flow.screenshot({ path: path.join(DEBUG_DIR, \"blocked.png\") }).catch(() => {});",
+    to: J([
+      "        await flow.screenshot({ path: path.join(DEBUG_DIR, \"blocked.png\") }).catch(() => {});",
+      "        await stopExtensionQueue();"
     ])
   }
 ];
@@ -166,6 +221,11 @@ for (const p of patches) {
   src = src.replace(p.from, () => p.to);
   console.log("run_flow patch applied: " + p.name);
 }
+
+// wait-jitter: the fixed 8 s / 12 s waits (after a reload, after the Start click, in the wait loops) get a random spread.
+let jitterN = 0;
+src = src.replace(/waitForTimeout\((8000|12000)\)/g, (m, ms) => { jitterN++; return "waitForTimeout(Math.round(" + ms + " * (0.8 + Math.random() * 0.5)))"; });
+console.log("run_flow patch applied: wait-jitter (" + jitterN + " fixed waits)");
 
 // Compile the patched source as if it were run_flow.js itself (same __dirname, same require paths).
 const m = new Module(FILE, module.parent || null);
