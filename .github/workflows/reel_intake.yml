@@ -1,0 +1,89 @@
+name: Reel Intake
+
+# Share an Instagram reel to the SpeakApp app -> this workflow (GitHub-hosted) logs in to the SpeakApp web app, reads the finished
+# transcripts and saves every NEW one as reels/queue/<id>.json with status "pending". It does NOT start shorts.yml.
+# In the Claude chat the scripts are made one by one from the oldest pending file; each one is then set to "made".
+#
+# Login: email + one-time code. The code is read from the mailbox over IMAP. The logged-in session is cached between runs,
+# so a new code is only needed when SpeakApp logs the session out.
+# Secrets: MAIL_USER (mailbox address), MAIL_PASS (mailbox APP password, e.g. a Gmail app password), optional SPEAKAPP_EMAIL
+#          (the email used to sign in to SpeakApp, only if it differs from MAIL_USER).
+# Variables (optional): MAIL_IMAP_HOST (default imap.gmail.com), MAX_NEW (default 10), FIRST_RUN_IMPORT (default 3).
+# Run it by hand any time: Actions > Reel Intake > Run workflow. Every run uploads screenshots + the page's data requests
+# as the "reel-intake-debug" artifact, so a changed SpeakApp page can be fixed from the log.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reel-intake
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Restore the saved SpeakApp session
+        uses: actions/cache/restore@v4
+        with:
+          path: .speakapp-state
+          key: speakapp-session-restore
+          restore-keys: |
+            speakapp-session-
+
+      - name: Read new transcripts from SpeakApp
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASS: ${{ secrets.MAIL_PASS }}
+          SPEAKAPP_EMAIL: ${{ secrets.SPEAKAPP_EMAIL }}
+          MAIL_IMAP_HOST: ${{ vars.MAIL_IMAP_HOST }}
+          MAX_NEW: ${{ vars.MAX_NEW }}
+          FIRST_RUN_IMPORT: ${{ vars.FIRST_RUN_IMPORT }}
+        run: python reel_intake/fetch_transcripts.py
+
+      - name: Save the SpeakApp session
+        if: always() && hashFiles('.speakapp-state/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .speakapp-state
+          key: speakapp-session-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save new transcripts to the queue
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reels/queue
+          if git diff --cached --quiet; then
+            echo "Nothing new for the queue"
+          else
+            git commit -m "reel intake: new transcripts"
+            git pull --rebase --autostash origin "${{ github.ref_name }}"
+            git push
+          fi
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel-intake-debug
+          path: reel_intake_debug
+          if-no-files-found: ignore
+          retention-days: 3
