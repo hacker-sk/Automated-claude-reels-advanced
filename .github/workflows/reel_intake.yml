@@ -9,14 +9,15 @@ name: Reel Intake
 # Secrets: MAIL_USER (mailbox address), MAIL_PASS (mailbox APP password, e.g. a Gmail app password), optional SPEAKAPP_EMAIL
 #          (the email used to sign in to SpeakApp, only if it differs from MAIL_USER).
 # Variables (optional): MAIL_IMAP_HOST (default imap.gmail.com), MAX_NEW (default 10), FIRST_RUN_IMPORT (default 3).
-# Schedule: every 1.5 hours (times are UTC: 00:00, 01:30, 03:00, 04:30, ...). Run it by hand any time:
-# Actions > Reel Intake > Run workflow. Every run uploads screenshots + the page's data requests
+# Schedule: every 1.5 hours, India time, from 07:00 to 23:30 IST (no runs from 00:00 to 07:00 IST). GitHub cron is UTC:
+# 07:00 IST = 01:30 UTC. Runs (IST): 07:00 08:30 10:00 11:30 13:00 14:30 16:00 17:30 19:00 20:30 22:00 23:30.
+# Run it by hand any time: Actions > Reel Intake > Run workflow. Every run uploads screenshots + the page's data requests
 # as the "reel-intake-debug" artifact, so a changed SpeakApp page can be fixed from the log.
 
 on:
   schedule:
-    - cron: "0 0,3,6,9,12,15,18,21 * * *"
-    - cron: "30 1,4,7,10,13,16,19,22 * * *"
+    - cron: "0 3,6,9,12,15,18 * * *"
+    - cron: "30 1,4,7,10,13,16 * * *"
   workflow_dispatch:
 
 permissions:
