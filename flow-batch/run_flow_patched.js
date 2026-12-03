@@ -1,42 +1,25 @@
 // Runs run_flow.js with a few small, named fixes applied to its source IN MEMORY (run_flow.js itself is not changed, so the other
 // workflows that start it directly behave exactly as before). Use:  node -r ./use_profile_session.js run_flow_patched.js
 //
-// WHY: in the first live run Flow showed "Sorry, this image failed to generate" for the throwaway warm-up images. The warm-up only
-// looked for the extension's "Done" message, so it waited 3 minutes per image, the extension stayed on GENERATING with its prompt box
-// locked, and the REAL batch then died with "Start button stayed disabled" (a message that pointed at the project URL, which was fine).
-//
 // FIXES (each one is skipped with a ::warning:: if its anchor text is not found exactly once, and the batch then runs unpatched):
-//   1. warmup-fail-detect : the warm-up wait also stops when a NEW "failed to generate" card appears in Flow (cards that were already
-//                           there before the warm-up image are not counted).
+//   1. warmup-fail-detect : the warm-up wait also stops when a NEW "failed to generate" card appears in Flow.
 //   2. warmup-fail-stop   : after one failed warm-up image the warm-up stops (no more throwaway images).
-//   3. warmup-recover     : after a warm-up that did not finish cleanly, Flow is reloaded and the extension page is opened fresh, so the
-//                           real batch starts from a clean queue.
+//   3. warmup-recover     : after a warm-up that did not finish cleanly, Flow is reloaded and the extension page is opened fresh.
 //   4. submit-recover     : if the extension's Start button is still disabled for the real batch, Flow is reloaded, the wanted settings
 //                           are applied again and the extension page is reopened, then the prompts are submitted once more.
 //   5. submit-message     : the final error says what to look at instead of blaming the project URL.
-//   6. download-behavior  : (live/attached browser only) images were generated but never matched to scenes. use_profile_session.js sets
-//                           Chrome's download mode to "allow" in the download folder. In that mode Chrome saves every file under the
-//                           name the server suggests ("unnamed.webp") and each new image OVERWRITES the previous one, so only the last
-//                           image survives and it carries no [sNN] tag. Now Chrome is switched to "allowAndName": every download is a
-//                           separate file named by its GUID in downloads/raw. FLOW_DL_FIX=off skips this fix.
-//   7. download-first-step: in that mode Playwright's own copy of the download is never written, so download.saveAs always failed with
-//                           ENOENT and the image only got its scene-tagged name in a second, "recovered" step. Now the GUID is read
-//                           from download.path() and the file Chrome wrote in downloads/raw is copied to the scene-tagged name
-//                           ("<time>-[s01]_....jpg") in the FIRST step, with no failed save and no error line. saveAs and the old
-//                           ENOENT recovery stay as fallbacks.
+//   6. download-behavior  : (live/attached browser only) Chrome is switched to "allowAndName": every download is a separate file named by
+//                           its GUID in downloads/raw (otherwise each image overwrites the previous one). FLOW_DL_FIX=off skips this.
+//   7. download-first-step: the GUID is read from download.path() and the file Chrome wrote in downloads/raw is copied to the scene-tagged
+//                           name ("<time>-[s01]_....jpg") in the FIRST step; saveAs and the old ENOENT recovery stay as fallbacks.
 //   8. download-check     : the "Saved ..." line only appears when the file really exists; otherwise a ::warning:: names the lost file.
-//   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (its Stop button,
-//                           best effort), so it does not keep sending generate requests into a blocked page during the long wait.
-//  11. block-waits        : after a block the retries waited only 2, 5.5, 8 and 11 minutes and EVERY retry was blocked again at its first
-//                           prompt (5 blocks in 45 minutes in one run). The waits are now 25-30 min, 40-50 min, then 50-60 min, so a
-//                           flagged session is left alone for a long time instead of being tried again every few minutes. A retry that
-//                           does not fit into the step time budget is skipped (existing rule), the other scenes use the fallback provider.
-//  12. keep-chrome-open   : the old Flow tab is closed at the start ("closed 1 old Flow/extension tab(s)") and the batch closed its own tabs at
-//                           the end, so the signed-in Chrome had NO tab left and quit ("Chrome stays open" was not true: the next batch
-//                           found no browser on port 9333 and was lost). Now one blank tab is left and the run only disconnects.
-//                           FLOW_KEEP_CHROME=off switches this off.
-//  10. wait-jitter        : the fixed 8 s / 12 s waits around reloads and the Start click get a random spread of -20% to +30%, so the
-//                           timing of the actions is not identical every time.
+//   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (best effort).
+//  10. wait-jitter        : the fixed 8 s / 12 s waits get a random spread of -20% to +30%.
+//  11. block-waits        : the waits before block retry 1..5 are SHORT: 5-10, 8-12, 10-15, 10-15, 10-15 minutes (never more than 15; a
+//                           block is not cured by waiting hours, and the whole batch should finish as soon as possible). Override with
+//                           FLOW_BLOCK_WAITS, e.g. "3-6,5-8,8-12" (minutes, min-max per retry; the last entry repeats).
+//  12. keep-chrome-open   : one blank tab is left and the run only disconnects, so the signed-in Chrome survives between batches
+//                           (it quits when its last tab closes). FLOW_KEEP_CHROME=off switches this off.
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -223,8 +206,8 @@ const patches = [
   },
   {
     name: "block-waits",
-    from: "const BLOCK_WAITS_S = [[90, 150], [240, 360], [360, 540], [480, 720], [600, 900]]; // seconds to wait before retry 1..5",
-    to: "const BLOCK_WAITS_S = [[1500, 1800], [2400, 3000], [3000, 3600], [3000, 3600], [3000, 3600]]; // seconds to wait before retry 1..5 (long: short waits were blocked again every time)"
+    from: "const BLOCK_WAITS_S = [[1500, 1800], [2400, 3000], [3000, 3600], [3000, 3600], [3000, 3600]]; // seconds to wait before retry 1..5 (long: short waits were blocked again every time)",
+    to: "const BLOCK_WAITS_S = (() => { try { const a = String(process.env.FLOW_BLOCK_WAITS || \"5-10,8-12,10-15,10-15,10-15\").split(\",\").map((x) => x.split(\"-\").map((m) => Math.round(Math.min(15, parseFloat(m)) * 60))); if (a.length && a.every((p) => p.length === 2 && p[0] > 0 && p[1] >= p[0])) { while (a.length < 5) a.push(a[a.length - 1]); return a; } } catch (e) {} return [[300, 600], [480, 720], [600, 900], [600, 900], [600, 900]]; })(); // seconds to wait before retry 1..5 (short on purpose: the whole batch should finish soon)"
   },
   {
     name: "keep-chrome-open",
