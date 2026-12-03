@@ -12,17 +12,21 @@
 //   4. run_long.js's own submit retry is dropped: run_flow_patched.js already has a better one (reload Flow, settings again, fresh extension page).
 //   5. "No signed-in browser" / "Session expired" count as a setup problem: the run stops at once instead of repeating rounds.
 //   6. BATCHES WITH PAUSES (one run, one signed-in Chrome that stays open the whole time): the prompts are made in batches of LONG_CHUNK
-//      (the workflow default is 30). After every batch except the last one the run waits FLOW_LONG_PAUSE_MIN minutes (default 10, plus a
-//      random 0-20 %) and then starts the next batch. A pause is skipped when the time budget could not fit it plus another batch.
-//      FLOW_LONG_PAUSE_MIN=0 switches the pause off.
-//   7. After EVERY batch the images made so far are copied to Google Drive (drive_upload.js, folder LONG_DRIVE_SUB, needs RCLONE_CONF).
-//      Nothing is deleted by this; a failed upload only logs a warning. The workflow's final upload step still does the checked copy that
-//      allows the laptop files to be deleted.
+//      (the workflow default is 25). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 5)
+//      and FLOW_LONG_PAUSE_MAX (default 10, never more than 15) minutes and then starts the next batch. A pause is skipped when the time
+//      budget could not fit it plus another batch. FLOW_LONG_PAUSE_MIN=0 switches the pause off.
+//   7. NO IMAGE WAITS FOR THE END: image_sidecar.js runs next to the Flow run. Every ~45 s it copies new finished images from downloads/ into
+//      long_images/ (recover_images.js) and uploads long_images/ to Google Drive when it changed - also while Flow is blocked or waiting
+//      between retries. After every batch (the start of every pause) the same is done once more. Before downloads/ is wiped for the next
+//      session, and once at the start of the run, leftovers of failed / cancelled sessions are rescued too. Nothing is deleted. The
+//      workflow's final upload step still does the checked copy that allows the laptop files to be deleted. FLOW_SIDECAR=off switches the
+//      background uploader off.
 //   8. The Flow warm-up (2-3 throwaway images) runs only in the FIRST batch of this process; later batches skip it. Set
 //      FLOW_LONG_WARMUP_EACH=true to warm up before every batch again.
 //   9. The wait for ONE batch is capped at max(90 min, 4 min per prompt of the batch) instead of the whole remaining budget.
 const fs = require("fs");
 const path = require("path");
+const cp = require("child_process");
 const Module = require("module");
 
 const ROOT = __dirname;
@@ -56,13 +60,15 @@ const SLEEP_TO = [
 
 const UPLOAD_TO = [
   'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));',
-  '  // laptop: copy what exists so far to Google Drive after EVERY batch (nothing is deleted here; the workflow does the checked final copy)',
+  '  // laptop: rescue every finished image, then copy what exists so far to Google Drive after EVERY batch (nothing is deleted here;',
+  '  // the workflow does the checked final copy). The background uploader does the same every ~45 s.',
   '  try {',
+  '    cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" });',
   '    const dsub = process.env.LONG_DRIVE_SUB || "";',
   '    if (dsub && (process.env.RCLONE_CONF || "").trim() && fs.existsSync(CACHE) && fs.readdirSync(CACHE).length) {',
   '      console.log("Uploading the images made so far to Google Drive (" + dsub + ")");',
-  '      const up = cp.spawnSync("node", ["drive_upload.js", dsub], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { UPLOAD_SRC: CACHE, GITHUB_OUTPUT: "" }) });',
-  '      console.log(up.status === 0 ? "Drive copy after this batch: verified" : "::warning::Drive upload after this batch was not confirmed (the final upload step tries again)");',
+  '      const up = cp.spawnSync(process.execPath, ["drive_upload.js", dsub], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { UPLOAD_SRC: CACHE, UPLOAD_QUICK: "1", GITHUB_OUTPUT: "" }) });',
+  '      console.log(up.status === 0 ? "Drive copy after this batch: done" : "::warning::Drive upload after this batch was not done (the background uploader and the final upload step try again)");',
   '    }',
   '  } catch (e) { console.log("::warning::Drive upload after the batch failed to run: " + String(e && e.message).slice(0, 160)); }'
 ].join("\n");
@@ -70,12 +76,13 @@ const UPLOAD_TO = [
 const PAUSE_TO = [
   'runChunk(passNo, ci, miss.slice(i, i + CHUNK));',
   '    if (!blocked && !fatal && i + CHUNK < miss.length) {',
-  '      const pm = Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "10") || 0);',
-  '      if (pm > 0) {',
-  '        const pauseS = Math.round(pm * 60 + Math.random() * pm * 12);',
+  '      const pMin = Math.min(15, Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "5") || 0));',
+  '      const pMax = Math.min(15, Math.max(pMin, parseFloat(process.env.FLOW_LONG_PAUSE_MAX || "10") || pMin));',
+  '      if (pMin > 0) {',
+  '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
-  '        if (leftB < (pauseS + 15 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for the pause and another batch - stopping here (the images made so far are kept)"); break; }',
-  '        console.log("== pause " + Math.round(pauseS / 60) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome stays open.");',
+  '        if (leftB < (pauseS + 12 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for the pause and another batch - stopping here (the images made so far are kept)"); break; }',
+  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome stays open, the images made so far are already on Drive.");',
   '        sleepSec(pauseS);',
   '      }',
   '    }'
@@ -86,7 +93,7 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "sleep (+ warm-up helper)", from: 'function sleepSec(s) { try { cp.spawnSync("sleep", [String(Math.max(0, Math.round(s)))]); } catch (e) {} }', to: SLEEP_TO },
   { name: "submit retry (drop, 1)", from: "const c = b.replace(oldSubmit, newSubmit);", to: "const c = b; // laptop: run_flow_patched.js has its own submit recovery" },
   { name: "submit retry (drop, 2)", from: 'if (c === b) console.log("::warning::run_flow.js submit retry not patched (text changed?), a blocked extension page is not reopened");', to: "" },
-  { name: "keep the profile folders", from: 'for (const d of ["downloads", "debug", "profile"]) rm(path.join(ROOT, d));', to: 'for (const d of ["downloads", "debug"]) rm(path.join(ROOT, d));' },
+  { name: "rescue leftovers, keep the profile folders", from: 'for (const d of ["downloads", "debug", "profile"]) rm(path.join(ROOT, d));', to: 'try { cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" }); } catch (e) {}\n  for (const d of ["downloads", "debug"]) rm(path.join(ROOT, d));' },
   { name: "never touch Downloads", from: 'rm(path.join(os.homedir(), "Downloads"));', to: "// laptop: the Downloads folder is never touched" },
   { name: "cap the wait of one batch", from: "const waitMin = Math.max(10, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000));", to: "const waitMin = Math.max(10, Math.min(Math.max(90, list.length * 4), Math.floor((BUDGET_MS - (Date.now() - started)) / 60000)));" },
   { name: "session command", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "run_flow_patched_long.js"], {' },
@@ -97,7 +104,18 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
 ], "run_long.js");
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "10") + " min pause, Drive upload after every batch)");
+// Rescue images that an earlier failed / cancelled run left on this laptop, BEFORE run_long.js looks at what is missing.
+try { cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" }); } catch (e) {}
+
+// Background rescue + Google Drive upload next to the Flow run (stops by itself when this process ends).
+if (process.env.FLOW_SIDECAR !== "off") {
+  try {
+    const sc = cp.spawn(process.execPath, ["image_sidecar.js"], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { SIDECAR_PARENT: String(process.pid), GITHUB_OUTPUT: "" }) });
+    process.on("exit", () => { try { sc.kill(); } catch (e) {} });
+  } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
+}
+
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "5") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "10") + " min pause, images rescued + uploaded to Drive every ~45 s and after every batch)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
