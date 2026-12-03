@@ -15,9 +15,9 @@
 //   8. download-check     : the "Saved ..." line only appears when the file really exists; otherwise a ::warning:: names the lost file.
 //   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (best effort).
 //  10. wait-jitter        : the fixed 8 s / 12 s waits get a random spread of -20% to +30%.
-//  11. block-waits        : the waits before block retry 1..5 are SHORT: 5-10, 8-12, 10-15, 10-15, 10-15 minutes (never more than 15; a
-//                           block is not cured by waiting hours, and the whole batch should finish as soon as possible). Override with
-//                           FLOW_BLOCK_WAITS, e.g. "3-6,5-8,8-12" (minutes, min-max per retry; the last entry repeats).
+//  11. block-waits        : the waits before block retry 1..5 are 5-10, 8-12, 10-15, 10-15, 10-15 minutes (never more than 15; the original
+//                           1.5-2.5 min were too short, 25-60 min were too long: the whole batch should finish as soon as possible).
+//                           Override with FLOW_BLOCK_WAITS, e.g. "3-6,5-8,8-12" (minutes, min-max per retry; the last entry repeats).
 //  12. keep-chrome-open   : one blank tab is left and the run only disconnects, so the signed-in Chrome survives between batches
 //                           (it quits when its last tab closes). FLOW_KEEP_CHROME=off switches this off.
 const fs = require("fs");
@@ -206,7 +206,7 @@ const patches = [
   },
   {
     name: "block-waits",
-    from: "const BLOCK_WAITS_S = [[1500, 1800], [2400, 3000], [3000, 3600], [3000, 3600], [3000, 3600]]; // seconds to wait before retry 1..5 (long: short waits were blocked again every time)",
+    from: "const BLOCK_WAITS_S = [[90, 150], [240, 360], [360, 540], [480, 720], [600, 900]]; // seconds to wait before retry 1..5",
     to: "const BLOCK_WAITS_S = (() => { try { const a = String(process.env.FLOW_BLOCK_WAITS || \"5-10,8-12,10-15,10-15,10-15\").split(\",\").map((x) => x.split(\"-\").map((m) => Math.round(Math.min(15, parseFloat(m)) * 60))); if (a.length && a.every((p) => p.length === 2 && p[0] > 0 && p[1] >= p[0])) { while (a.length < 5) a.push(a[a.length - 1]); return a; } } catch (e) {} return [[300, 600], [480, 720], [600, 900], [600, 900], [600, 900]]; })(); // seconds to wait before retry 1..5 (short on purpose: the whole batch should finish soon)"
   },
   {
