@@ -21,8 +21,8 @@ name: Long Landscape Video
 #            Before the run: images an earlier run of the SAME package already put on Google Drive are copied back, and finished images that
 #            an earlier failed / cancelled run left on the laptop (never uploaded) are RESCUED into flow-batch/long_images and sent to Drive
 #            at once (recover_images.js), so a re-run only makes the missing ones. The prompts are made in BATCHES of FLOW_LONG_CHUNK
-#            (default 25) in one run with the same signed-in Chrome, with a random pause of FLOW_LONG_PAUSE_MIN..FLOW_LONG_PAUSE_MAX minutes
-#            (default 5..10, never more than 15) between batches. Finished images are rescued into flow-batch/long_images and copied to Google
+#            (default 15) in one run with the same signed-in Chrome, with a random pause of FLOW_LONG_PAUSE_MIN..FLOW_LONG_PAUSE_MAX minutes
+#            (default 5..10, never more than 10) between batches. Finished images are rescued into flow-batch/long_images and copied to Google
 #            Drive every ~45 seconds while the run goes (also during block waits and pauses) and after every batch (image_sidecar.js);
 #            pass 1 up to 240 min; pass 2 restarts Chrome and makes only what is still missing (up to 60 min more).
 #            After the run the images go to Google Drive (<DRIVE_FOLDER or FlowBatch>/long-<package hash>), the copy is CHECKED with rclone,
@@ -39,8 +39,8 @@ name: Long Landscape Video
 #              en: secrets YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN | hi: secrets YT_HI_CLIENT_ID, YT_HI_CLIENT_SECRET, YT_HI_REFRESH_TOKEN
 #              (scope youtube.upload). Variables: YT_UPLOAD=off (no upload), YT_PRIVACY / YT_HI_PRIVACY (private default | unlisted | public),
 #              YT_CATEGORY (22), YT_LANGUAGE (en videos; a Hindi video always uploads as hi), YT_MADE_FOR_KIDS (false), YT_TAGS / YT_HI_TAGS (comma separated).
-# Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per batch, default 25; 0 = all in one session),
-#            FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX (minutes of random pause between batches, default 5 / 10; MIN=0 = no pause),
+# Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per batch, default 15; 0 = all in one session),
+#            FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX (minutes of random pause between batches, default 5 / 10, capped at 10; MIN=0 = no pause),
 #            FLOW_LONG_MODEL (default FLOW_MODEL, else Nano Banana 2.1), DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it).
 
 on:
@@ -297,7 +297,7 @@ jobs:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
           FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '25' }}
+          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
           FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '5' }}
           FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '10' }}
           LONG_BUDGET_MIN: "240"
@@ -328,7 +328,7 @@ jobs:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
           FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '25' }}
+          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
           FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '5' }}
           FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '10' }}
           LONG_BUDGET_MIN: "60"
@@ -410,9 +410,7 @@ jobs:
         run: bash pipeline/setup_ffmpeg.sh
 
       - name: Install Python packages
-        run: |
-          pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu || echo "::warning::torch install failed, word timing will be estimated"
-          pip install -c constraints.txt -r requirements.txt gradio_client
+        run: pip install -c constraints.txt -r requirements.txt gradio_client
 
       - name: Get voice, timing and prompts
         uses: actions/download-artifact@v4
