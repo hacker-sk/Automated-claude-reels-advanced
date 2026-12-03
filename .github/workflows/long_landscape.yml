@@ -33,7 +33,8 @@ name: Long Landscape Video
 #            The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
 #   make:    GitHub-hosted. Takes the images from Google Drive (or the artifact) and only joins images + voice into output/video.mp4.
 #            No image generation, no voice, no music, no transitions, no pan/zoom, no captions.
-#            Uploads to the free temporary host (like Shorts) and keeps a release + artifact copy. output/metadata.json has title + description.
+#            Keeps a release + artifact copy, and a copy on Google Drive (<DRIVE_FOLDER or FlowBatch>/long-videos, pipeline/drive_host.py,
+#            videos older than 90 days are removed). output/metadata.json has title + description.
 #   upload:  YouTube Data API v3 only (no Buffer). SEPARATE YouTube account per language: a Hindi video never uses the English credentials
 #            and the other way round; a language whose credentials are not set is simply skipped. Shorts are not affected.
 #              en: secrets YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN | hi: secrets YT_HI_CLIENT_ID, YT_HI_CLIENT_SECRET, YT_HI_REFRESH_TOKEN
@@ -467,6 +468,28 @@ jobs:
           gh release create "long-video-${{ github.run_number }}" output/video.mp4 output/metadata.json \
             --title "Long video ${{ github.run_number }}" --notes "Made by run ${{ github.run_id }}" || true
           gh release list --limit 100 --json tagName --jq '.[10:][].tagName' | grep '^long-video-' | xargs -r -I{} gh release delete {} --yes --cleanup-tag || true
+
+      - name: Get rclone (to keep a copy of the video on Google Drive)
+        if: always() && steps.make.outputs.video_ready == 'true'
+        continue-on-error: true
+        run: |
+          curl -fsSL -o /tmp/rclone-host.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone-host.zip -d /tmp/rclone-host
+          RC="$(find /tmp/rclone-host -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Keep a copy on Google Drive
+        if: always() && steps.make.outputs.video_ready == 'true'
+        continue-on-error: true   # a Drive problem must not stop the YouTube upload
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+        run: |
+          python pipeline/drive_host.py --video output/video.mp4 --name "long-video-${{ github.run_number }}.mp4" \
+            --folder "${DRIVE_FOLDER:-FlowBatch}/long-videos" --keep-days 90
 
   upload:
     needs: [prepare, make]
