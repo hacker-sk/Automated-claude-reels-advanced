@@ -13,9 +13,11 @@ name: Hindi Shorts
 #                voice + word timing + tagged prompts as the "flow-prep" artifact.
 #   flow_laptop: DEFAULT. Runs on the home laptop (self-hosted runner) in the real Google Chrome that Flow Manual Login signed in, the
 #                same setup that works in "Flow Batch Images" (ensure_browser.js + run_flow_patched.js, window hidden off-screen).
-#                The scene images go to Google Drive (rclone, secret RCLONE_CONF) under <DRIVE_FOLDER or FlowBatch>/shorts-<run id>,
-#                the copy is CHECKED, and only then are the images deleted from the laptop. They are also uploaded as the
-#                "flow-images" artifact, used only when the Drive copy failed.
+#                PASS 1 makes every scene. When some scenes are still without an image (Flow blocked, wrong picture shape ...), PASS 2
+#                restarts Chrome (a new session) and makes ONLY the missing scenes in one go (flow-batch/shorts_retry.js plans and merges
+#                them, the same idea as pass 2 of the long landscape video). The scene images go to Google Drive (rclone, secret RCLONE_CONF)
+#                under <DRIVE_FOLDER or FlowBatch>/shorts-<run id>, the copy is CHECKED, and only then are the images deleted from the laptop.
+#                They are also uploaded as the "flow-images" artifact, used only when the Drive copy failed.
 #                The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
 #   flow:        OLD cloud version (Playwright Chromium on a GitHub VM, which Google rejects). Used only when the repository variable
 #                FLOW_RUNNER = "cloud". Details of its fresh-session retries are in run_shorts_flow.js.
@@ -23,6 +25,8 @@ name: Hindi Shorts
 #                (or the artifact), reuses the prepared voice and word timing when the narration hash matches, gives each scene its
 #                scene_NN image, and the normal providers (IMAGE_PROVIDER_ORDER, Cloudflare first ...) make every image that is missing.
 #                The log line "VOICE CASE:" says which case happened.
+#                The finished video is put on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos, pipeline/drive_host.py) and the public
+#                Drive link is what Buffer gets; the old temporary host link is only a fallback. Videos older than 30 days are removed.
 # If prepare fails, Flow is skipped and the normal providers make all images.
 # Switch Flow off with the repository variable FLOW_ENABLED = "false". Optional variable FLOW_MODEL (default Nano Banana 2.1).
 # Flow image shape: 3:4 by default. Set the repository variable FLOW_ASPECT to square (or portrait, landscape, 4:3) to change it.
@@ -178,7 +182,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.flow == 'true' && vars.FLOW_RUNNER != 'cloud'
     runs-on: self-hosted
-    timeout-minutes: 150
+    timeout-minutes: 210
     outputs:
       drive_ok: ${{ steps.drive.outputs.verified }}
       drive_sub: ${{ steps.sub.outputs.name }}
@@ -251,7 +255,7 @@ jobs:
         run: node ensure_browser.js
 
       - name: Clear the results of the previous run
-        run: rm -rf flow-batch/downloads flow-batch/debug
+        run: rm -rf flow-batch/downloads flow-batch/debug flow-batch/shorts_keep flow-batch/prompts/shorts_flow_retry.json flow-batch/prompts/shorts_flow_retry_map.json
 
       - name: Get the tagged prompts
         uses: actions/download-artifact@v4
@@ -259,8 +263,8 @@ jobs:
           name: flow-prep
           path: flow-batch/prompts
 
-      - name: Run Flow (the scenes)
-        continue-on-error: true   # the images that did finish are still uploaded; make fills the gaps
+      - name: Run Flow, pass 1 (the scenes)
+        continue-on-error: true   # the images that did finish are still uploaded; pass 2 and make fill the gaps
         timeout-minutes: 120
         working-directory: flow-batch
         env:
@@ -275,6 +279,46 @@ jobs:
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
         run: node -r ./use_profile_session.js run_flow_patched.js
+
+      # PASS 2: only when scenes are still without an image after pass 1. A new browser session makes just those scenes in one go.
+      - name: Check which scenes are still missing
+        id: plan
+        if: always()
+        continue-on-error: true
+        working-directory: flow-batch
+        run: node shorts_retry.js plan
+
+      - name: Restart the browser for pass 2 (new session)
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        working-directory: flow-batch
+        env:
+          FLOW_WINDOW: ${{ vars.FLOW_WINDOW || 'hidden' }}
+        run: node ensure_browser.js
+
+      - name: Run Flow, pass 2 (only the missing scenes)
+        id: pass2
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        timeout-minutes: 60
+        working-directory: flow-batch
+        env:
+          PROMPTS_FILE: prompts/shorts_flow_retry.json
+          FLOW_ASPECT: ${{ vars.FLOW_ASPECT || '3:4' }}
+          FLOW_COUNT: "1"
+          FLOW_MODEL: ${{ vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_LAUNCH: live
+          FLOW_URL: https://flow.google.com/
+          FLOW_STEP_LIMIT_MIN: "50"
+          HOME: ${{ github.workspace }}/flow-batch/home
+          USERPROFILE: ${{ github.workspace }}/flow-batch/home
+        run: node -r ./use_profile_session.js run_flow_patched.js
+
+      - name: Put the pass 2 images together with the pass 1 images
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: node shorts_retry.js merge
 
       - name: Drive folder name for this run
         id: sub
@@ -314,7 +358,7 @@ jobs:
       - name: Free laptop space (only after the Drive copy is verified)
         if: always() && steps.drive.outputs.verified == 'true'
         run: |
-          rm -rf flow-batch/downloads flow-batch/home/Downloads
+          rm -rf flow-batch/downloads flow-batch/home/Downloads flow-batch/shorts_keep
           echo "Deleted the local images (they are on Google Drive)."
 
   # ---------------------------------------------------------------------------------------------------------------------------------
@@ -525,6 +569,17 @@ jobs:
           name: flow-images
           path: flow_in/images
 
+      - name: Get rclone (to put the finished video on Google Drive)
+        continue-on-error: true
+        run: |
+          curl -fsSL -o /tmp/rclone-host.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone-host.zip -d /tmp/rclone-host
+          RC="$(find /tmp/rclone-host -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
       - name: Make the video and publish it
         id: make
         env:
@@ -567,6 +622,8 @@ jobs:
           BUFFER_INSTAGRAM_CHANNEL_ID: ${{ vars.BUFFER_INSTAGRAM_CHANNEL_ID || secrets.BUFFER_INSTAGRAM_CHANNEL_ID }}
           BUFFER_FACEBOOK_CHANNEL_ID: ${{ vars.BUFFER_FACEBOOK_CHANNEL_ID || secrets.BUFFER_FACEBOOK_CHANNEL_ID }}
           IMAGE_PROVIDER_ORDER: ${{ vars.IMAGE_PROVIDER_ORDER || 'cloudflare,pollinations,hfspace' }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             export PACKAGE="$(cat jobs/package.json)"
