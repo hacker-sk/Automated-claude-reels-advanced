@@ -12,8 +12,8 @@
 //   4. run_long.js's own submit retry is dropped: run_flow_patched.js already has a better one (reload Flow, settings again, fresh extension page).
 //   5. "No signed-in browser" / "Session expired" count as a setup problem: the run stops at once instead of repeating rounds.
 //   6. BATCHES WITH PAUSES (one run, one signed-in Chrome that stays open the whole time): the prompts are made in batches of LONG_CHUNK
-//      (the workflow default is 25). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 5)
-//      and FLOW_LONG_PAUSE_MAX (default 10, never more than 15) minutes and then starts the next batch. A pause is skipped when the time
+//      (the workflow default is 15). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 5)
+//      and FLOW_LONG_PAUSE_MAX (default 10) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
 //      budget could not fit it plus another batch. FLOW_LONG_PAUSE_MIN=0 switches the pause off.
 //   7. NO IMAGE WAITS FOR THE END: image_sidecar.js runs next to the Flow run. Every ~45 s it copies new finished images from downloads/ into
 //      long_images/ (recover_images.js) and uploads long_images/ to Google Drive when it changed - also while Flow is blocked or waiting
@@ -76,8 +76,8 @@ const UPLOAD_TO = [
 const PAUSE_TO = [
   'runChunk(passNo, ci, miss.slice(i, i + CHUNK));',
   '    if (!blocked && !fatal && i + CHUNK < miss.length) {',
-  '      const pMin = Math.min(15, Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "5") || 0));',
-  '      const pMax = Math.min(15, Math.max(pMin, parseFloat(process.env.FLOW_LONG_PAUSE_MAX || "10") || pMin));',
+  '      const pMin = Math.min(10, Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "5") || 0));',
+  '      const pMax = Math.min(10, Math.max(pMin, parseFloat(process.env.FLOW_LONG_PAUSE_MAX || "10") || pMin));',
   '      if (pMin > 0) {',
   '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
@@ -115,7 +115,7 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "5") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "10") + " min pause, images rescued + uploaded to Drive every ~45 s and after every batch)");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "5") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "10") + " min pause (max 10), images rescued + uploaded to Drive every ~45 s and after every batch)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;

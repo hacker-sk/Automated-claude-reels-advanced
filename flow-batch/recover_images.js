@@ -12,8 +12,10 @@
 //   - it is a real image of at least 10 KB with the wanted orientation (FLOW_ASPECT landscape -> wider than tall; portrait -> taller),
 //   - it is not still being written (older than 20 s),
 //   - the scene has no image in long_images/ yet.
-// Where it looks: everywhere under flow-batch/ (downloads/, home/Downloads, long_debug/, ...) except browser profiles, node_modules and
-// long_images itself, plus the folders in RECOVER_DIRS (separated by ;), e.g. RECOVER_DIRS=C:\Users\you\Downloads
+// A file without a tag (older runs) is taken when the words in its name are the start of exactly one prompt of this package.
+// Where it looks: everywhere under flow-batch/ (downloads/, home/Downloads, long_debug/, ...) and your real Downloads folder, except browser
+// profiles, node_modules and long_images itself, plus the folders in RECOVER_DIRS (separated by ;), e.g. RECOVER_DIRS=C:\Users\you\Pictures
+// (Files named only by a GUID carry no scene information and cannot be mapped.)
 //
 //   node recover_images.js          (run inside flow-batch/; exit code is always 0)
 // Env: LONG_PROMPTS, LONG_CACHE (same as run_long.js), FLOW_ASPECT, RECOVER_DIRS, RECOVER_QUIET=1 (print only when something was rescued)
@@ -89,30 +91,45 @@ function orientationOk(file) {
   return true;
 }
 
-const roots = [ROOT].concat(String(process.env.RECOVER_DIRS || "").split(";").map((s) => s.trim()).filter(Boolean));
+let realHome = "";
+try { realHome = require("os").userInfo().homedir; } catch (e) {} // the real user folder (the workflow step sets HOME to flow-batch/home)
+const roots = [ROOT].concat(realHome ? [path.join(realHome, "Downloads")] : []).concat(String(process.env.RECOVER_DIRS || "").split(";").map((s) => s.trim()).filter(Boolean));
 const files = [];
 for (const r of roots) walk(r, 0, files);
 
 // scene number -> candidate files (newest first)
+const pnList = prompts.map(norm);
+// Which scene does this file belong to? 1) its [sNN] tag, when the words in the name are the start of that scene's prompt;
+// 2) otherwise the words alone, when they are the start of exactly ONE prompt (old runs without tags, other tag numbering).
+function resolve(stem) {
+  const m = /\[s(\d{1,3})\]/i.exec(stem);
+  const rest = m ? stem.slice(m.index + m[0].length) : stem.replace(/^\d{1,4}[\s._-]+/, "");
+  const dn = norm(rest);
+  if (m) {
+    const tag = parseInt(m[1], 10);
+    const idx = byTag.size ? (byTag.get(tag) || 0) : (tag >= 1 && tag <= N ? tag : 0);
+    if (idx && dn.length >= 6 && pnList[idx - 1].startsWith(dn.slice(0, 20))) return { idx, how: "tag" };
+  }
+  if (dn.length >= 14) {
+    const k = Math.min(dn.length, 24);
+    let hit = 0, cnt = 0;
+    for (let i = 0; i < N && cnt < 2; i++) if (pnList[i].length >= 14 && pnList[i].slice(0, k) === dn.slice(0, k)) { hit = i + 1; cnt++; }
+    if (cnt === 1) return { idx: hit, how: "text" };
+  }
+  return null;
+}
 const cands = new Map();
 let seen = 0;
 for (const f of files) {
-  const name = path.basename(f);
-  const stem = name.replace(/^\d{10,}-/, "").replace(IMG, "");
-  const m = /\[s(\d{1,3})\]/i.exec(stem);
-  if (!m) continue;
+  const stem = path.basename(f).replace(/^\d{10,}-/, "").replace(IMG, "");
+  const r = resolve(stem);
+  if (!r) continue;
   seen++;
-  const tag = parseInt(m[1], 10);
-  const idx = byTag.size ? (byTag.get(tag) || 0) : (tag >= 1 && tag <= N ? tag : 0);
-  if (!idx) continue;
-  const dn = norm(stem.slice(m.index + m[0].length));
-  const pn = norm(prompts[idx - 1]);
-  if (dn.length < 6 || !pn.startsWith(dn.slice(0, 20))) continue; // the words in the name are not the start of this scene's prompt
   let st;
   try { st = fs.statSync(f); } catch (e) { continue; }
   if (st.size <= 10000 || Date.now() - st.mtimeMs < MIN_AGE_MS) continue;
-  if (!cands.has(idx)) cands.set(idx, []);
-  cands.get(idx).push({ f, mtime: st.mtimeMs });
+  if (!cands.has(r.idx)) cands.set(r.idx, []);
+  cands.get(r.idx).push({ f, mtime: st.mtimeMs, how: r.how });
 }
 
 const got = [];
@@ -122,9 +139,9 @@ for (const [idx, list] of [...cands.entries()].sort((a, b) => a[0] - b[0])) {
   for (const c of list) {
     if (!orientationOk(c.f)) continue;
     const ext = path.extname(c.f).toLowerCase().replace("jpeg", "jpg");
-    try { fs.copyFileSync(c.f, path.join(CACHE, "scene_" + pad(idx) + ext)); got.push(idx); say("scene " + pad(idx) + " rescued from " + path.relative(ROOT, c.f)); break; }
+    try { fs.copyFileSync(c.f, path.join(CACHE, "scene_" + pad(idx) + ext)); got.push(idx); say("scene " + pad(idx) + " rescued (" + c.how + ") from " + (c.f.indexOf(ROOT) === 0 ? path.relative(ROOT, c.f) : c.f)); break; }
     catch (e) { say("::warning::could not copy " + c.f + ": " + String(e && e.message).slice(0, 100)); }
   }
 }
 if (got.length) say("rescued " + got.length + " image(s) into " + path.relative(ROOT, CACHE) + ": scenes " + got.join(","));
-else info("nothing to rescue (" + files.length + " image file(s) looked at, " + seen + " carry a scene tag)");
+else info("nothing to rescue (" + files.length + " image file(s) looked at, " + seen + " matched a scene of this package)");
