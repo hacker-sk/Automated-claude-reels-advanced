@@ -42,10 +42,14 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/124.0.0.0 Safari/537.36")
 DONE = {"done", "completed", "complete", "ready", "finished", "success", "succeeded", "transcribed", "processed"}
 TEXT_KEYS = ("transcript", "transcription", "fullText", "full_text", "text", "content")
-LIST_KEYS = ("segments", "utterances", "paragraphs", "words", "transcript", "transcription")
+# "transcriptions" is what the SpeakApp recordings API uses (a list of transcription objects)
+LIST_KEYS = ("transcriptions", "segments", "utterances", "paragraphs", "words", "transcript", "transcription")
 TITLE_KEYS = ("title", "name", "fileName", "filename")
 DATE_KEYS = ("createdAt", "created_at", "created", "date", "startedAt", "updatedAt", "updated_at")
 ID_KEYS = ("id", "_id", "uuid", "recordingId", "recording_id")
+
+# headers (Authorization) the web app itself sends to its /api/ calls, reused for direct API reads
+API_HEADERS = {}
 
 EMAIL_SEL = ('input[type="email"], input[name="email"], input[autocomplete="email"], '
              'input[autocomplete="username"], input[placeholder*="mail" i]')
@@ -84,7 +88,7 @@ def rec_id(d):
 
 
 def extract_text(d, depth=0):
-    if depth > 3 or not isinstance(d, dict):
+    if depth > 4 or not isinstance(d, dict):
         return ""
     for k in TEXT_KEYS:
         v = d.get(k)
@@ -96,7 +100,10 @@ def extract_text(d, depth=0):
             parts = []
             for x in v:
                 if isinstance(x, dict):
-                    parts.append(str(x.get("text") or x.get("word") or x.get("content") or "").strip())
+                    t = str(x.get("text") or x.get("word") or x.get("content") or "").strip()
+                    if not t:
+                        t = extract_text(x, depth + 1)
+                    parts.append(t)
                 elif isinstance(x, str):
                     parts.append(x.strip())
             t = " ".join(p for p in parts if p)
@@ -107,6 +114,16 @@ def extract_text(d, depth=0):
             if t:
                 return t
     return ""
+
+
+def trunc(o, n=400):
+    if isinstance(o, str):
+        return o[:n]
+    if isinstance(o, list):
+        return [trunc(x, n) for x in o[:5]]
+    if isinstance(o, dict):
+        return {k: trunc(v, n) for k, v in o.items()}
+    return o
 
 
 def looks_like_recording(d):
@@ -355,34 +372,79 @@ def visible_text(page):
     return ""
 
 
-def fetch_detail_text(page, captured, rec):
+def probe_log(line):
+    with open(DEBUG / "detail_probe.txt", "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def workspace_id(captured):
+    env = os.environ.get("SPEAKAPP_WS")
+    if env:
+        return env
+    for c in captured:
+        m = re.search(r"workspaceId=([0-9a-fA-F-]{36})", c["url"])
+        if m:
+            return m.group(1)
+    return ""
+
+
+def fetch_detail_text(page, ctx, captured, rec):
     rid = rec_id(rec)
-    title = pick(rec, TITLE_KEYS)
+    title = str(pick(rec, TITLE_KEYS) or "")
     start = len(captured)
-    for path in ("recordings/%s" % rid, "recording/%s" % rid, "r/%s" % rid, "transcripts/%s" % rid,
-                 "notes/%s" % rid):
+    ws = workspace_id(captured)
+
+    # 1) ask the web app's own API directly, with the same login the page uses
+    base = urljoin(APP_URL, "api/")
+    urls = []
+    if ws:
+        urls.append("%srecordings/%s?workspaceId=%s" % (base, rid, ws))
+    urls += ["%srecordings/%s" % (base, rid), "%srecordings/%s/transcriptions" % (base, rid),
+             "%srecordings/%s/transcription" % (base, rid)]
+    for url in urls:
         try:
-            page.goto(urljoin(APP_URL, path), wait_until="domcontentloaded", timeout=30000)
-        except Exception:
-            continue
-        settle(page, 2500)
-        t = text_from_captured(captured, rid, start)
-        if t:
-            return t, "api"
-    try:  # open it from the list instead
-        page.goto(APP_URL, wait_until="domcontentloaded", timeout=30000)
+            r = ctx.request.get(url, headers=API_HEADERS, timeout=15000)
+            probe_log("%s -> %s" % (url, r.status))
+            if r.status == 200 and "json" in r.headers.get("content-type", ""):
+                data = r.json()
+                captured.append({"url": url, "data": data})
+                probe_log("  keys/sample: " + json.dumps(trunc(data), ensure_ascii=False)[:800])
+                t = text_from_captured(captured, rid, len(captured) - 1)
+                if t:
+                    return t, "api"
+        except Exception as e:
+            probe_log("%s -> error %s" % (url, type(e).__name__))
+
+    # 2) open the recording in the web page like a person would and read what the page loads
+    try:
+        page.goto(APP_URL + ("?ws=%s" % ws if ws else ""), wait_until="domcontentloaded", timeout=30000)
         settle(page, 2500)
         start = len(captured)
-        page.get_by_text(str(title), exact=False).first.click(timeout=8000)
-        settle(page, 3000)
+        clicked = False
+        for label in (title, title[:25]):
+            if not label or clicked:
+                continue
+            try:
+                loc = page.get_by_text(label, exact=False).first
+                loc.scroll_into_view_if_needed(timeout=5000)
+                loc.click(timeout=8000)
+                clicked = True
+            except Exception as e:
+                probe_log("click '%s' failed: %s" % (label[:20], type(e).__name__))
+        settle(page, 3500)
+        shot(page, "detail-" + safe_id(rid)[:8])
+        probe_log("opened %s -> page url %s (clicked=%s)" % (rid, page.url, clicked))
+        for c in captured[start:]:
+            probe_log("  loaded %s :: %s" % (c["url"], json.dumps(trunc(c["data"], 200), ensure_ascii=False)[:600]))
         t = text_from_captured(captured, rid, start)
         if t:
             return t, "api"
         body = visible_text(page)
-        if len(body) >= 40:
+        probe_log("  page text length %d" % len(body))
+        if clicked and len(body) >= 40:
             return body, "page-text"
-    except Exception:
-        pass
+    except Exception as e:
+        probe_log("page open failed: %s %s" % (type(e).__name__, e))
     return "", ""
 
 
@@ -434,6 +496,15 @@ def main():
         except Exception:
             pass
 
+    def on_request(req):
+        try:
+            if "speakapp.com/api/" in req.url:
+                auth = req.headers.get("authorization")
+                if auth:
+                    API_HEADERS["authorization"] = auth
+        except Exception:
+            pass
+
     code = 0
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
@@ -443,6 +514,7 @@ def main():
         ctx = browser.new_context(**kw)
         page = ctx.new_page()
         page.on("response", on_response)
+        page.on("request", on_request)
         try:
             page.goto(APP_URL, wait_until="domcontentloaded", timeout=60000)
             settle(page, 3000)
@@ -461,6 +533,9 @@ def main():
                 [{"id": rec_id(r), "title": pick(r, TITLE_KEYS), "status": r.get("status"),
                   "has_text": bool(extract_text(r)), "keys": sorted(r.keys())[:30]} for r in recs],
                 ensure_ascii=False, indent=2), encoding="utf-8")
+            if recs:  # one raw recording (long strings cut), to see what the list really holds
+                (DEBUG / "recording_sample.json").write_text(
+                    json.dumps(trunc(recs[0]), ensure_ascii=False, indent=2), encoding="utf-8")
             (DEBUG / "page_text.txt").write_text(visible_text(page)[:5000], encoding="utf-8")
             log("Finished recordings found on the page:", len(recs))
             if not recs:
@@ -486,7 +561,7 @@ def main():
             for rec in todo:
                 text, origin = extract_text(rec), "api"
                 if not text:
-                    text, origin = fetch_detail_text(page, captured, rec)
+                    text, origin = fetch_detail_text(page, ctx, captured, rec)
                 if not text:
                     log("Transcript not readable yet for", rec_id(rec))
                     missing += 1
