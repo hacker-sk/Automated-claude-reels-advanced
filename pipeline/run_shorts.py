@@ -21,6 +21,9 @@ Inputs (environment, set by .github/workflows/shorts.yml):
   THUMB_DIR             optional, folder with the thumbnail image the flow job made (artifact flow-thumb). The renderer (pipeline/thumb_frame.py,
                         installed by run_hindi.py) adds it as a 0.3 second silent last frame and writes its position to output/thumbnail.json;
                         that position is sent to Buffer as the thumbnail offset (metadata.thumbnailOffset) of the Instagram post
+  RCLONE_CONF, DRIVE_FOLDER, DRIVE_VIDEO_FOLDER
+                        optional: the finished video is put on Google Drive first (pipeline/drive_host.py) and its public link is the
+                        first URL Buffer gets. The links the renderer made (temporary host) are only a fallback.
 
 Voice: Gemini prebuilt voice Iapetus. The voice payload below (pipeline/voice_patch.py voice_payload) is what Gemini TTS gets, in BOTH places where
 the voiceover is made (the prepare job through pipeline/flow_images.py, and the make job through the render job file). It holds the voice
@@ -38,7 +41,7 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from pipeline import buffer, image_prompts, package, script, styles, topics, voice_patch  # noqa: E402
+from pipeline import buffer, drive_host, image_prompts, package, script, styles, topics, voice_patch  # noqa: E402
 
 OUT_DIR = os.environ.get('OUT_DIR', 'output')
 WORK_DIR = os.environ.get('WORK_DIR', 'work')
@@ -114,8 +117,19 @@ def run_renderer(job):
         raise RuntimeError('The renderer failed with exit code ' + str(rc) + ', see the "Make the video" log above')
 
 
+def host_video(video):
+    """Public link of the finished video on Google Drive, '' when Drive is not set up or fails (never raises)."""
+    try:
+        name = 'hindi-video-' + (env('GITHUB_RUN_NUMBER') or str(int(time.time()))) + '.mp4'
+        return drive_host.host(video, name=name, keep_days=30)
+    except Exception as e:  # noqa
+        log('Google Drive hosting failed: ' + str(e)[:200])
+        return ''
+
+
 def validate_output():
-    """The video must exist, be a real portrait video with sound, and result.json must report success and a URL."""
+    """The video must exist, be a real portrait video with sound, and there must be a public URL for it.
+    URLs: the Google Drive link first (pipeline/drive_host.py), then the links the renderer made (temporary host) as fallbacks."""
     video = os.path.join(OUT_DIR, 'video.mp4')
     if not os.path.exists(video) or os.path.getsize(video) < 100000:
         raise RuntimeError('output/video.mp4 is missing or too small')
@@ -133,16 +147,25 @@ def validate_output():
     duration = float((info.get('format') or {}).get('duration') or 0)
     if not 5 <= duration <= 180:
         raise RuntimeError('video duration ' + str(round(duration, 1)) + 's is outside 5 to 180 seconds')
+    # The video itself is fine: let the workflow keep its release copy even if no public link can be made below.
+    set_output('video_ready', 'true')
     rp = os.path.join(OUT_DIR, 'result.json')
-    if not os.path.exists(rp):
-        raise RuntimeError('output/result.json is missing')
-    with open(rp, encoding='utf-8') as fh:
-        result = json.load(fh)
-    if result.get('status') != 'success':
-        raise RuntimeError('Renderer reported: ' + str(result.get('message') or result.get('status')))
+    result = {}
+    if os.path.exists(rp):
+        with open(rp, encoding='utf-8') as fh:
+            result = json.load(fh)
     urls = [u for u in (result.get('video_urls') or []) if str(u).startswith('http')]
+    drive = host_video(video)
+    if drive:
+        urls = [drive] + [u for u in urls if u != drive]
     if not urls:
-        raise RuntimeError('No public video URL (every upload host failed); the video is only in the release copy')
+        if result.get('status') != 'success':
+            raise RuntimeError('Renderer reported: ' + str(result.get('message') or result.get('status') or 'no result.json'))
+        raise RuntimeError('No public video URL (Google Drive and every other upload host failed); the video is only in the release copy')
+    if result.get('status') != 'success':
+        log('renderer reported "' + str(result.get('status')) + '" (its own upload failed) but the video is fine and hosted, going on')
+        result['status'] = 'success'
+    result.setdefault('size_mb', round(os.path.getsize(video) / 1048576, 1))
     return result, urls, duration
 
 
