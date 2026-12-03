@@ -15,11 +15,14 @@
 //   8. download-check     : the "Saved ..." line only appears when the file really exists; otherwise a ::warning:: names the lost file.
 //   9. block-stop-queue   : when Flow shows "We noticed some unusual activity", the extension's queue is stopped at once (best effort).
 //  10. wait-jitter        : the fixed 8 s / 12 s waits get a random spread of -20% to +30%.
-//  11. block-waits        : the waits before block retry 1..5 are 5-10, 8-12, 10-15, 10-15, 10-15 minutes (never more than 15; the original
-//                           1.5-2.5 min were too short, 25-60 min were too long: the whole batch should finish as soon as possible).
-//                           Override with FLOW_BLOCK_WAITS, e.g. "3-6,5-8,8-12" (minutes, min-max per retry; the last entry repeats).
+//  11. block-waits        : every wait before a block retry is a random 5-10 minutes (never more than 10; the original 1.5-2.5 min were too
+//                           short, 25-60 min too long: the whole batch should finish as soon as possible). Override with FLOW_BLOCK_WAITS,
+//                           e.g. "3-6,5-8" (minutes, min-max per retry; the last entry repeats; each value is capped at 10).
 //  12. keep-chrome-open   : one blank tab is left and the run only disconnects, so the signed-in Chrome survives between batches
 //                           (it quits when its last tab closes). FLOW_KEEP_CHROME=off switches this off.
+//  13. wait-online        : every flow.goto(...) first waits until the internet works (DNS lookup of flow.google.com, up to 30 min) and is
+//                           repeated when the page load fails because of the network. A network outage is no longer counted as a failed
+//                           block retry. FLOW_NET_GATE=off switches this off.
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -27,6 +30,33 @@ const Module = require("module");
 const FILE = path.join(__dirname, "run_flow.js");
 let src = fs.readFileSync(FILE, "utf8").replace(/\r\n/g, "\n");
 const J = (a) => a.join("\n");
+
+const NET_GATE = J([
+  "async function __waitOnline(maxMin) {",
+  "  const dns = require('dns');",
+  "  const end = Date.now() + (maxMin || 30) * 60000;",
+  "  let down = false, since = 0, lastLog = 0;",
+  "  for (;;) {",
+  "    try { await dns.promises.lookup('flow.google.com'); if (down) console.log('Network is back after ' + Math.round((Date.now() - since) / 1000) + ' s'); return true; }",
+  "    catch (e) {",
+  "      if (!down) { down = true; since = Date.now(); }",
+  "      if (Date.now() - lastLog > 60000) { lastLog = Date.now(); console.log('::warning::No internet (DNS lookup failed) - waiting until it is back'); }",
+  "      if (Date.now() > end) return false;",
+  "      await new Promise((r) => setTimeout(r, 10000));",
+  "    }",
+  "  }",
+  "}",
+  "async function gotoOnline(pg, url, opts) {",
+  "  for (let a = 1; ; a++) {",
+  "    await __waitOnline(30);",
+  "    try { return await pg.goto(url, opts); }",
+  "    catch (e) {",
+  "      if (a < 4 && /ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_CONNECTION|ERR_TIMED_OUT/.test(String(e && e.message))) { console.log('::warning::page load failed (' + String(e.message).split('\\n')[0].slice(0, 80) + ') - waiting for the network, then trying again'); continue; }",
+  "      throw e;",
+  "    }",
+  "  }",
+  "}"
+]);
 
 const patches = [
   {
@@ -207,7 +237,7 @@ const patches = [
   {
     name: "block-waits",
     from: "const BLOCK_WAITS_S = [[90, 150], [240, 360], [360, 540], [480, 720], [600, 900]]; // seconds to wait before retry 1..5",
-    to: "const BLOCK_WAITS_S = (() => { try { const a = String(process.env.FLOW_BLOCK_WAITS || \"5-10,8-12,10-15,10-15,10-15\").split(\",\").map((x) => x.split(\"-\").map((m) => Math.round(Math.min(15, parseFloat(m)) * 60))); if (a.length && a.every((p) => p.length === 2 && p[0] > 0 && p[1] >= p[0])) { while (a.length < 5) a.push(a[a.length - 1]); return a; } } catch (e) {} return [[300, 600], [480, 720], [600, 900], [600, 900], [600, 900]]; })(); // seconds to wait before retry 1..5 (short on purpose: the whole batch should finish soon)"
+    to: "const BLOCK_WAITS_S = (() => { try { const a = String(process.env.FLOW_BLOCK_WAITS || \"5-10\").split(\",\").map((x) => x.split(\"-\").map((m) => Math.round(Math.min(10, parseFloat(m)) * 60))); if (a.length && a.every((p) => p.length === 2 && p[0] > 0 && p[1] >= p[0])) { while (a.length < 5) a.push(a[a.length - 1]); return a; } } catch (e) {} return [[300, 600], [300, 600], [300, 600], [300, 600], [300, 600]]; })(); // seconds to wait before retry 1..5 (random 5-10 min each: the whole batch should finish soon)"
   },
   {
     name: "keep-chrome-open",
@@ -248,6 +278,14 @@ for (const p of patches) {
 let jitterN = 0;
 src = src.replace(/waitForTimeout\((8000|12000)\)/g, (m, ms) => { jitterN++; return "waitForTimeout(Math.round(" + ms + " * (0.8 + Math.random() * 0.5)))"; });
 console.log("run_flow patch applied: wait-jitter (" + jitterN + " fixed waits)");
+
+// wait-online: every flow.goto(...) waits for the internet first (also covers the goto calls added by the patches above).
+if ((process.env.FLOW_NET_GATE || "").toLowerCase() !== "off") {
+  let gotoN = 0;
+  src = src.replace(/\bflow\.goto\(/g, () => { gotoN++; return "gotoOnline(flow, "; });
+  src += "\n" + NET_GATE + "\n";
+  console.log("run_flow patch applied: wait-online (" + gotoN + " flow.goto calls)");
+}
 
 // Compile the patched source as if it were run_flow.js itself (same __dirname, same require paths).
 const m = new Module(FILE, module.parent || null);
