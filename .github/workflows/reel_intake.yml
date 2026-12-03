@@ -13,6 +13,7 @@ name: Reel Intake
 # 07:00 IST = 01:30 UTC. Runs (IST): 07:00 08:30 10:00 11:30 13:00 14:30 16:00 17:30 19:00 20:30 22:00 23:30.
 # Run it by hand any time: Actions > Reel Intake > Run workflow. Every run uploads screenshots + the page's data requests
 # as the "reel-intake-debug" artifact, so a changed SpeakApp page can be fixed from the log.
+# The transcript is read the way a person on the free plan does it: pop-ups closed, transcript opened, Copy button used.
 
 on:
   schedule:
@@ -59,7 +60,7 @@ jobs:
           MAIL_IMAP_HOST: ${{ vars.MAIL_IMAP_HOST }}
           MAX_NEW: ${{ vars.MAX_NEW }}
           FIRST_RUN_IMPORT: ${{ vars.FIRST_RUN_IMPORT }}
-        run: python reel_intake/fetch_transcripts.py
+        run: python reel_intake/run_intake.py
 
       - name: Save the SpeakApp session
         if: always() && hashFiles('.speakapp-state/**') != ''
