@@ -5,51 +5,78 @@
     "Narration: Devanagari only, no Latin letters.",
     "image_prompt: English, used exactly as written, self-contained, written for Cloudflare Flux-1-schnell: 60 to 120 words (about 400 to 800 characters, never over 1000). Order: short art style tag first (about 20 to 30 words, same words in every prompt), then subject and action, setting and time of day, camera, light, mood. One clear subject, at most two people. Every recurring character gets a short fixed description (about 20 to 30 words) repeated in the same words each time. No negative phrasing (never write no text, without, not) and avoid the words text, letters, numbers, logo, watermark; draw signs and writing as plain wavy scribble lines. Keep the subject centered with margin (square picture window). Never write same, again or as before.",
     "Do not depict Gurus or deity faces. Storytelling: situation, conflict, realization, memorable ending.",
-    "Pushing this file starts a render and posts to Buffer. The user asked (this session) to be shown the package first: show a summary and push only after they confirm.",
+    "Build the whole package in chat, then write it into this file in ONE push. Do not save progress, drafts or checkpoint files in the repo. Pushing this file starts a render and posts to Buffer.",
     "Keep this _instructions key at the top of every new package."
   ],
-  "_rerun": "2026-12-01 after download fix 174d0ba",
-  "title": "दुनिया की सोच का बोझ मत उठाओ",
-  "description": "जब आप सही हैं तो लोगों की सोच का बोझ उठाने की ज़रूरत नहीं। खुद पर भरोसा रखिए, अपने रास्ते पर चलते रहिए, और ये रील उस इंसान को भेजिए जो सबको खुश करने में थक गया है।",
-  "mood": "motivational",
-  "hashtags": ["#आत्मविश्वास", "#खुदपरभरोसा", "#प्रेरणा", "#जीवनकासच", "#हिंदीप्रेरणा", "#Reels"],
-  "tags": ["आत्मविश्वास", "खुद पर भरोसा", "लोग क्या कहेंगे", "प्रेरक विचार", "सच्चाई", "stickman", "reels"],
+  "title": "माँ की कुर्बानी और बेटे की आंख",
+  "description": "जिस आंख से रवि अपनी माँ को नफरत से देखता रहा, वह आंख माँ की ही थी। एक माँ की चुपचाप दी गई कुर्बानी की कहानी। अगर माँ से प्यार है तो कमेंट में लिखो, आई लव यू माँ।",
+  "mood": "emotional",
+  "hashtags": ["#माँ", "#माँकीकुर्बानी", "#माँबेटा", "#भावुककहानी", "#हिंदीकहानी", "#Reels"],
+  "tags": ["माँ", "माँ की कुर्बानी", "माँ बेटे की कहानी", "भावुक कहानी", "सच्ची सीख", "stickman", "reels"],
   "hook": {
-    "line": "लोगों की सोच का बोझ मत उठाओ",
-    "focus": "बोझ"
+    "line": "वह आंख उसकी थी ही नहीं",
+    "focus": "आंख"
   },
   "art_style": "Sketchbook Doodle Stickman",
-  "voice_style": "Calm, confident and steady motivational voice, unhurried and clear, a small pause before the last line, ending warm and firm.",
+  "voice_style": "Soft, tender, emotional storyteller, slow and warm, voice softening at the letter and the final realization, ending gentle and heartfelt.",
   "random_bg": false,
   "bgm": true,
   "scenes": [
     {
-      "narration": "जब खुद को पता हो कि हम सही हैं, तो लोगों की सोच का बोझ उठाने की कोई जरूरत नहीं।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sets a heavy burlap sack of grey stones down on a dusty village road, stones spilling and rolling, shoulders dropped, relieved gentle smile, one hand rubbing his neck. Thin wavy scribble clouds drift away above him like smoke. Golden morning light, long soft shadow, calm light-hearted mood, centered wide shot, eye-level camera."
+      "narration": "जिस आंख से उसने अपनी माँ को जिंदगी भर नफरत से देखा, वह आंख उसकी थी ही नहीं।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Extreme close-up of one large open eye of a stick-figure man, glowing warm gold, and inside the pupil a faint pale silhouette of an elderly woman with a hair bun smiling softly. Thin wavy scribble lines ripple outward from the eye like light. Dark soft blue-grey background, mysterious tender mood, centered composition, straight-on camera."
     },
     {
-      "narration": "हर किसी को खुश करने की कोशिश में, खुद को खो देना समझदारी नहीं है।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers stands holding five smiling paper masks fanned out in his hands, each mask a different pastel colour, his own body drawn in faint pale lines that fade at the edges, tired eyes peeking over the masks. Empty plaza with a single lamp post behind him, dusky grey-blue evening, weary lost mood, centered medium shot, slightly low angle."
+      "narration": "रवि को बचपन से ही अपनी माँ से शर्म आती थी क्योंकि माँ की सिर्फ एक आंख थी।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A small stick-figure boy with a round white head, short black hair, white school shirt and navy shorts walks quickly on a village lane with his head turned away, cheeks drawn red with shame. Far behind him stands an elderly stick-figure woman with a round white head, grey hair in a small bun, faded saffron saree, her left eye a closed curved line and her right eye open, watching him sadly. Morning light, lonely tender mood, centered wide shot, eye-level camera."
     },
     {
-      "narration": "जो इंसान अपने ज़मीर के सामने साफ होता है, उसे दुनिया के आईने में अपना चेहरा देखने की जरूरत नहीं पड़ती।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sits calmly on a grassy lake shore, hand resting on his knee, peaceful face. In the still water below, a clear bright reflection of him glows with soft gold light around the chest. At the far left a warped funhouse mirror with a wavy frame leans against a bare tree, ignored, showing a stretched crooked shape. Soft pink-gold dawn, serene honest mood, centered wide shot, eye-level camera."
+      "narration": "माँ स्कूल के बाहर समोसे बेचती थी ताकि बेटे की फीस भर सके।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. An elderly stick-figure woman with a round white head, grey hair in a small bun, faded saffron saree, her left eye a closed curved line and her right eye open, kind tired smile, stands behind a small wooden cart piled with golden triangle samosas and a steaming pot, outside a plain school gate with a wavy scribble sign above it. Warm afternoon sun, hardworking gentle mood, centered medium shot, eye-level camera."
     },
     {
-      "narration": "लोगों की राय बदलती रहती है, उनके रंग बदलते रहते हैं, उनकी बातें भी बदल जाती हैं।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A green chameleon with a curled tail and round eyes clings to a thin branch, its body patched with orange, teal, pink and blue colours blending into one another. Swirling curved wind streaks, flying leaves and drifting ribbons surround the branch from several directions. Pale sky with soft clouds, shifting restless mood, centered close-up, slightly high angle."
+      "narration": "और स्कूल के बच्चे रवि को चिढ़ाते थे, कानी माँ का बेटा आ गया।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A small stick-figure boy with a round white head, short black hair, white school shirt and navy shorts stands in a school yard, shoulders hunched, eyes on the ground. Around him a ring of small stick-figure children point fingers and laugh, drawn with open mouths and jagged scribble lines of mocking sound. Harsh midday light, humiliating heavy mood, centered wide shot, slightly high angle."
     },
     {
-      "narration": "लेकिन सच्चाई कभी नहीं बदलती।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A tall white lighthouse with a red stripe and a glowing gold lamp stands on a dark rocky island in a fierce storm, a steady golden beam cutting through swirling grey clouds. Huge waves drawn as wavy scribble lines crash against the rocks and fall back. Deep blue night sky, strong unshaken mood, centered wide shot, low angle looking up."
+      "narration": "एक दिन गुस्से में रवि चिल्लाया, तुम मेरे स्कूल कभी मत आना। मुझे शर्म आती है।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A small stick-figure boy with a round white head, short black hair, white school shirt and navy shorts stands with clenched fists and wide open mouth, shouting, jagged scribble lines bursting from him. Facing him, an elderly stick-figure woman with a round white head, grey hair in a small bun, faded saffron saree, her left eye a closed curved line and her right eye open, holds a plate of samosas. Red-orange dusk sky, angry painful mood, centered medium shot, eye-level camera."
     },
     {
-      "narration": "इसलिए खुद पर भरोसा रखो। अपने रास्ते पर चलते रहो।",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers walks away from the viewer along a winding dirt path that climbs a green hill toward a rising sun, steady stride, one arm swinging, a small cloth bag on his back. Wildflowers line the path, thin mist rests in the valley. Warm gold and saffron sunrise sky, determined hopeful mood, centered wide shot, camera behind him at eye level."
+      "narration": "माँ कुछ नहीं बोली, बस चुपचाप सिर झुका लिया।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. An elderly stick-figure woman with a round white head, grey hair in a small bun, faded saffron saree, her left eye a closed curved line and her right eye open, stands alone beside her small samosa cart with her head bowed low and hands folded in front of her. A single teardrop falls. Grey-blue twilight, long soft shadow, quiet sorrowful mood, centered medium shot, slightly low angle."
     },
     {
-      "narration": "क्योंकि दुनिया क्या सोचती है, उससे ज़्यादा मायने रखता है कि तुम अपने बारे में क्या जानते हो?",
-      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A lone stick-figure man with a round white head, short messy black hair, mustard-yellow kurta and dark blue trousers sits cross-legged with eyes closed and one hand resting on his chest, a warm glowing gold heart shining through his kurta and lighting his calm face. Behind him a faint village drawn in soft pale hazy lines fades into the distance. Soft golden twilight, peaceful self-assured mood, centered medium close-up, eye-level camera."
+      "narration": "साल बीत गए। रवि बड़ा अफसर बन गया। शादी हुई। शहर में अपना बड़ा घर ले लिया।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A stick-figure man with a round white head, neat short black hair, grey suit and red tie stands proudly with arms folded in front of a large two-storey house with a tall gate and a tidy garden, a shiny car beside him. Bright clean city morning, polished successful mood, centered wide shot, eye-level camera."
+    },
+    {
+      "narration": "एक दिन माँ बिना बताए उससे मिलने शहर आ गई। रवि ने दरवाजे पर ही रोक दिया, आप गलत घर आ गई हो।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A stick-figure man with a round white head, neat short black hair, grey suit and red tie stands in a large doorway with one hand raised, stopping an elderly stick-figure woman with a round white head, grey hair in a small bun, faded saffron saree, her left eye a closed curved line and her right eye open, holding a small cloth bundle. Cold grey afternoon, tense distant mood, centered medium shot, eye-level camera."
+    },
+    {
+      "narration": "माँ ने फिर सिर झुकाया और कहा, माफ करना बेटा, शायद गलत घर आ गई।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. Seen from behind, an elderly stick-figure woman with a round white head, grey hair in a small bun and faded saffron saree walks slowly away down a long empty city road, head bowed, clutching a small cloth bundle to her chest. Tall grey buildings line both sides, thin wavy scribble rain falling. Dim blue-grey dusk, lonely heartbreaking mood, centered wide shot, camera behind her at eye level."
+    },
+    {
+      "narration": "कुछ महीने बाद गांव से खबर आई, माँ नहीं रही। पड़ोसी ने रवि को एक पुरानी चिट्ठी दी।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. In a quiet village courtyard, an elderly stick-figure neighbour with a round white head, white moustache and cream kurta hands a small yellowed folded paper note with wavy scribble lines to a stick-figure man with a round white head, neat short black hair, grey suit and red tie, who reaches out with a trembling hand. A mud house and an empty rope cot behind them. Pale grey morning, grieving quiet mood, centered medium shot, eye-level camera."
+    },
+    {
+      "narration": "उसमें लिखा था, बचपन में एक हादसे में तेरी एक आंख चली गई थी। मैं तुझे एक आंख से बड़ा होते नहीं देख सकती थी। इसलिए मैंने अपनी आंख तुझे दे दी।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A small stick-figure boy with a round white head and short black hair sleeps peacefully on a simple bed. Above him, the gentle hands of an elderly woman in a faded saffron saree hold a small glowing gold orb shaped like an eye, soft golden rays falling on the boy's face. Dim lamp-lit room, sacred loving mood, centered medium shot, slightly high angle."
+    },
+    {
+      "narration": "उस दिन रवि समझा, जिस आंख से वह माँ को नफरत से देखता था, वह आंख माँ की ही थी।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A stick-figure man with a round white head, neat short black hair, grey suit and red tie kneels on the courtyard floor, holding the folded paper note against his chest, one hand pressed over his glowing gold eye, tears streaming, head bent in grief. Golden light spills from his eye across the dusty ground. Soft amber evening, shattered remorseful mood, centered medium shot, slightly high angle."
+    },
+    {
+      "narration": "जिन माँ बाप को हम पुराना समझते हैं, उन्होंने हमें बनाने के लिए अपना सब कुछ खो दिया है।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. An elderly stick-figure woman with a round white head, grey hair in a small bun and faded saffron saree sits close beside an elderly stick-figure man with a round white head, white moustache and cream kurta on a rope cot outside a mud house, both thin and tired, hands worn, gentle smiles. A small oil lamp glows between them. Warm lamp-lit dusk, tender grateful mood, centered wide shot, eye-level camera."
+    },
+    {
+      "narration": "अगर माँ से प्यार है तो कमेंट में लिखो, आई लव यू माँ।",
+      "image_prompt": "Hand-drawn sketchbook doodle, round-headed stickman characters with thin black limbs, loose black ink outlines, crosshatch shading, soft colored-pencil fills, off-white paper texture, muted earthy tones with gold and saffron accents. A stick-figure man with a round white head, neat short black hair, grey suit and red tie stands in a quiet village doorway at sunset, holding a faded saffron saree folded against his chest with both arms, eyes closed, soft smile. A large glowing gold heart rises from the saree into the warm sky. Saffron and rose sunset, loving healing mood, centered medium shot, eye-level camera."
     }
   ]
 }
