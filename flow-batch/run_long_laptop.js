@@ -12,8 +12,8 @@
 //   4. run_long.js's own submit retry is dropped: run_flow_patched.js already has a better one (reload Flow, settings again, fresh extension page).
 //   5. "No signed-in browser" / "Session expired" count as a setup problem: the run stops at once instead of repeating rounds.
 //   6. BATCHES WITH PAUSES (one run, one signed-in Chrome that stays open the whole time): the prompts are made in batches of LONG_CHUNK
-//      (the workflow default is 15). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 5)
-//      and FLOW_LONG_PAUSE_MAX (default 10) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
+//      (the workflow default is 15). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 4)
+//      and FLOW_LONG_PAUSE_MAX (default 8) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
 //      budget could not fit it plus another batch. FLOW_LONG_PAUSE_MIN=0 switches the pause off.
 //   7. NO IMAGE WAITS FOR THE END: image_sidecar.js runs next to the Flow run. Every ~45 s it copies new finished images from downloads/ into
 //      long_images/ (recover_images.js) and uploads long_images/ to Google Drive when it changed - also while Flow is blocked or waiting
@@ -24,6 +24,10 @@
 //   8. The Flow warm-up (2-3 throwaway images) runs only in the FIRST batch of this process; later batches skip it. Set
 //      FLOW_LONG_WARMUP_EACH=true to warm up before every batch again.
 //   9. The wait for ONE batch is capped at max(90 min, 4 min per prompt of the batch) instead of the whole remaining budget.
+//  10. A batch is only a "block" when Flow really blocked it AND none of its scenes exist in long_images afterwards. Fix of 2026-12-04: the
+//      background uploader (item 7) copies finished images into long_images/ BEFORE run_long.js collects them, so run_long.js counted
+//      "kept 0 new images", saw the warm-up block flag and ended the whole run after one healthy batch of 15 (the warm-up image alone hits
+//      the unusual-activity notice quite often). The count now looks at what is in long_images/, not at what run_long.js copied itself.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -76,8 +80,8 @@ const UPLOAD_TO = [
 const PAUSE_TO = [
   'runChunk(passNo, ci, miss.slice(i, i + CHUNK));',
   '    if (!blocked && !fatal && i + CHUNK < miss.length) {',
-  '      const pMin = Math.min(10, Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "5") || 0));',
-  '      const pMax = Math.min(10, Math.max(pMin, parseFloat(process.env.FLOW_LONG_PAUSE_MAX || "10") || pMin));',
+  '      const pMin = Math.min(10, Math.max(0, parseFloat(process.env.FLOW_LONG_PAUSE_MIN || "4") || 0));',
+  '      const pMax = Math.min(10, Math.max(pMin, parseFloat(process.env.FLOW_LONG_PAUSE_MAX || "8") || pMin));',
   '      if (pMin > 0) {',
   '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
@@ -99,6 +103,7 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "session command", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "run_flow_patched_long.js"], {' },
   { name: "live mode + warm-up only in the first batch", from: "FLOW_BLOCK_RETRIES: String(INSESSION) };", to: 'FLOW_BLOCK_RETRIES: String(INSESSION), FLOW_LAUNCH: "live", FLOW_COOLDOWN_IMAGES: laptopWarmup() };' },
   { name: "no pkill", from: 'try { cp.spawnSync("pkill", ["-f", "chrom"]); } catch (e) {}', to: "// laptop: the signed-in Chrome stays open between batches" },
+  { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
   { name: "upload after every batch", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
   { name: "pause between batches", from: "runChunk(passNo, ci, miss.slice(i, i + CHUNK));", to: PAUSE_TO },
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
@@ -115,7 +120,7 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "5") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "10") + " min pause (max 10), images rescued + uploaded to Drive every ~45 s and after every batch)");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), images rescued + uploaded to Drive every ~45 s and after every batch)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
