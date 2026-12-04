@@ -4,7 +4,7 @@
 //
 // What changes (every change must find its anchor exactly once, otherwise this script STOPS instead of running unpatched, because the
 // unpatched script would kill all Chrome windows with pkill):
-//   1. Each batch is  node -r ./use_profile_session.js run_flow_patched_long.js  with FLOW_LAUNCH=live: it attaches to the signed-in real
+//   1. Each batch is  node -r ./use_profile_session.js -r ./flow_tab_keep.js run_flow_patched_long.js  with FLOW_LAUNCH=live: it attaches to the signed-in real
 //      Chrome that ensure_browser.js opened (the same way "Flow Batch Images" works). run_flow_patched_long.js is a generated copy of
 //      run_flow_patched.js that patches run_flow_long.js (= run_flow.js with the long wait, written by run_long.js) instead of run_flow.js.
 //   2. No pkill (it would close the signed-in Chrome and YOUR Chrome), no deleting the old Chromium profile, no touching <home>/Downloads.
@@ -28,6 +28,11 @@
 //      background uploader (item 7) copies finished images into long_images/ BEFORE run_long.js collects them, so run_long.js counted
 //      "kept 0 new images", saw the warm-up block flag and ended the whole run after one healthy batch of 15 (the warm-up image alone hits
 //      the unusual-activity notice quite often). The count now looks at what is in long_images/, not at what run_long.js copied itself.
+//  11. SAME FLOW TAB FOR EVERY BATCH (2026-12-04): a batch is a separate node process, and it used to close its Flow tab, then the next batch
+//      browsed the history warm-up sites, reloaded Flow, ran the project rotation and created a new Library. Now flow_tab_keep.js leaves the
+//      Flow tab open and the next batch continues in it: no reload, no history warm-up, no new Library, same project and collection.
+//      Flow is only loaded again when the previous batch was blocked (all its in-session retries used) or made no image, when the kept tab
+//      shows the unusual-activity notice or is gone, and in the first batch of every pass. FLOW_REUSE_TAB=off switches the reuse off.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -59,11 +64,14 @@ const SLEEP_TO = [
   'function sleepSec(s) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Math.round(s)) * 1000); } catch (e) {} }',
   'let laptopChunkNo = 0;',
   '// warm-up only before the first batch of this process (FLOW_LONG_WARMUP_EACH=true: before every batch). "" = the config.json default.',
-  'function laptopWarmup() { laptopChunkNo += 1; return (laptopChunkNo > 1 && process.env.FLOW_LONG_WARMUP_EACH !== "true") ? "0" : (process.env.FLOW_COOLDOWN_IMAGES || ""); }'
+  'function laptopWarmup() { laptopChunkNo += 1; return (laptopChunkNo > 1 && process.env.FLOW_LONG_WARMUP_EACH !== "true") ? "0" : (process.env.FLOW_COOLDOWN_IMAGES || ""); }',
+  '// "1" = this batch continues in the Flow tab the previous batch left open (flow_tab_keep.js). Only after a healthy batch; call it AFTER laptopWarmup().',
+  'function laptopReuse() { return (laptopChunkNo > 1 && !globalThis.__laptopFresh && process.env.FLOW_REUSE_TAB !== "off") ? "1" : "0"; }'
 ].join("\n");
 
 const UPLOAD_TO = [
-  'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));',
+  'globalThis.__laptopFresh = blocked || !list.some((p) => have(p)); // the next batch loads Flow again only after a block or a batch without images',
+  '  console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));',
   '  // laptop: rescue every finished image, then copy what exists so far to Google Drive after EVERY batch (nothing is deleted here;',
   '  // the workflow does the checked final copy). The background uploader does the same every ~45 s.',
   '  try {',
@@ -86,7 +94,7 @@ const PAUSE_TO = [
   '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
   '        if (leftB < (pauseS + 12 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for the pause and another batch - stopping here (the images made so far are kept)"); break; }',
-  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome stays open, the images made so far are already on Drive.");',
+  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome and the Flow tab stay open, the images made so far are already on Drive.");',
   '        sleepSec(pauseS);',
   '      }',
   '    }'
@@ -100,8 +108,8 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "rescue leftovers, keep the profile folders", from: 'for (const d of ["downloads", "debug", "profile"]) rm(path.join(ROOT, d));', to: 'try { cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" }); } catch (e) {}\n  for (const d of ["downloads", "debug"]) rm(path.join(ROOT, d));' },
   { name: "never touch Downloads", from: 'rm(path.join(os.homedir(), "Downloads"));', to: "// laptop: the Downloads folder is never touched" },
   { name: "cap the wait of one batch", from: "const waitMin = Math.max(10, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000));", to: "const waitMin = Math.max(10, Math.min(Math.max(90, list.length * 4), Math.floor((BUDGET_MS - (Date.now() - started)) / 60000)));" },
-  { name: "session command", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "run_flow_patched_long.js"], {' },
-  { name: "live mode + warm-up only in the first batch", from: "FLOW_BLOCK_RETRIES: String(INSESSION) };", to: 'FLOW_BLOCK_RETRIES: String(INSESSION), FLOW_LAUNCH: "live", FLOW_COOLDOWN_IMAGES: laptopWarmup() };' },
+  { name: "session command", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "-r", "./flow_tab_keep.js", "run_flow_patched_long.js"], {' },
+  { name: "live mode + warm-up only in the first batch + same Flow tab", from: "FLOW_BLOCK_RETRIES: String(INSESSION) };", to: 'FLOW_BLOCK_RETRIES: String(INSESSION), FLOW_LAUNCH: "live", FLOW_COOLDOWN_IMAGES: laptopWarmup(), FLOW_KEEP_FLOW_TAB: "1", FLOW_REUSE_FLOW_TAB: laptopReuse(), FLOW_HISTORY: (laptopReuse() === "1" ? "off" : (process.env.FLOW_HISTORY || "")) };' },
   { name: "no pkill", from: 'try { cp.spawnSync("pkill", ["-f", "chrom"]); } catch (e) {}', to: "// laptop: the signed-in Chrome stays open between batches" },
   { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
   { name: "upload after every batch", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
@@ -120,7 +128,7 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), images rescued + uploaded to Drive every ~45 s and after every batch)");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), images rescued + uploaded to Drive every ~45 s and after every batch)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
