@@ -8,6 +8,7 @@ same voice text is built by pipeline/voice_patch.py for prepare (pipeline/flow_i
 job makes it. Forced-alignment-first word timing is installed from there too.
 pipeline/look_patch.py switches the look and sound by payload: black background unless random_bg, small captions under the square, no music unless bgm.
 pipeline/thumb_frame.py adds the thumbnail (THUMB_DIR) as a 0.3 second silent last frame right before the upload and writes its position for Buffer.
+pipeline/nvidia_image.py adds the 'nvidia' image provider (FLUX 3 Image Klein); it is used when HINDI_IMAGE_ORDER names it.
 """
 import os
 import runpy
@@ -39,6 +40,11 @@ if __name__ == '__main__':
         thumb_frame.install(rh)                   # thumbnail as a very short last frame (only when THUMB_DIR has an image)
     except Exception as e:  # noqa
         print('[run_hindi] thumbnail end frame not installed, the video gets no end frame: ' + str(e)[:200], flush=True)
+    try:
+        from pipeline import nvidia_image
+        nvidia_image.install(rh)                  # 'nvidia' image provider (FLUX 3 Image Klein), used when the image order names it
+    except Exception as e:  # noqa
+        print('[run_hindi] NVIDIA image provider not installed, the other providers make the images: ' + str(e)[:200], flush=True)
     target = os.environ.get('RENDER_TARGET', '').strip()
     if target and os.path.basename(target) != 'render_hindi.py':
         # render_hindi_flow.py imports render_hindi, which is the module patched above

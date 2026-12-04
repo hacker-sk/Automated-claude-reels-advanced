@@ -7,30 +7,23 @@ name: Hindi Shorts
 # Art style: pick one of the six prebuilt styles, or leave "random" (the default). A chat package can also carry its own
 # "art_style"; when neither a package style nor a chosen style exists, one style is picked at random.
 #
-# Google Flow images (package runs only) use three jobs: prepare -> flow_laptop (or flow) -> make.
-#   prepare:     GitHub-hosted. Makes the voiceover, works out the word timing by FORCED ALIGNMENT of the known script (falls back to
-#                Whisper timing, then to an estimate), tags each image prompt with its scene number ([s01], [s02] ...) and uploads
-#                voice + word timing + tagged prompts as the "flow-prep" artifact.
-#   flow_laptop: DEFAULT. Runs on the home laptop (self-hosted runner) in the real Google Chrome that Flow Manual Login signed in, the
-#                same setup that works in "Flow Batch Images" (ensure_browser.js + run_flow_patched.js, window hidden off-screen).
-#                PASS 1 makes every scene. When some scenes are still without an image (Flow blocked, wrong picture shape ...), PASS 2
-#                restarts Chrome (a new session) and makes ONLY the missing scenes in one go (flow-batch/shorts_retry.js plans and merges
-#                them, the same idea as pass 2 of the long landscape video). The scene images go to Google Drive (rclone, secret RCLONE_CONF)
-#                under <DRIVE_FOLDER or FlowBatch>/shorts-<run id>, the copy is CHECKED, and only then are the images deleted from the laptop.
-#                They are also uploaded as the "flow-images" artifact, used only when the Drive copy failed.
-#                The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
-#   flow:        OLD cloud version (Playwright Chromium on a GitHub VM, which Google rejects). Used only when the repository variable
-#                FLOW_RUNNER = "cloud". Details of its fresh-session retries are in run_shorts_flow.js.
-#   make:        GitHub-hosted, always runs afterwards (also when prepare or Flow failed). Takes the laptop images from Google Drive
-#                (or the artifact), reuses the prepared voice and word timing when the narration hash matches, gives each scene its
-#                scene_NN image, and the normal providers (IMAGE_PROVIDER_ORDER, Cloudflare first ...) make every image that is missing.
-#                The log line "VOICE CASE:" says which case happened.
-#                The finished video is put on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos, pipeline/drive_host.py) and the public
-#                Drive link is what Buffer gets; the old temporary host link is only a fallback. Videos older than 30 days are removed.
-# If prepare fails, Flow is skipped and the normal providers make all images.
-# Switch Flow off with the repository variable FLOW_ENABLED = "false". Optional variable FLOW_MODEL (default Nano Banana 2.1).
-# Flow image shape: 3:4 by default. Set the repository variable FLOW_ASPECT to square (or portrait, landscape, 4:3) to change it.
-# Optional variables: DRIVE_FOLDER (Drive folder, default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch the laptop run).
+# IMAGES (current setup): Google Flow is OFF. Every scene image is made in the make job by the providers in this order:
+#   1. nvidia      NVIDIA FLUX 3 Image Klein (pipeline/nvidia_image.py), secret NVIDIA_API_KEY (optional NVIDIA_API_KEY_2 ... _6)
+#   2. cloudflare  Cloudflare Workers AI FLUX schnell (CF_ACCOUNT_ID / CF_API_TOKEN pairs)
+#   3. pollinations, hfspace  last free fallbacks
+#   Change the order with the repository variable SHORTS_IMAGE_ORDER (e.g. "cloudflare,nvidia,pollinations").
+#   Optional variables: NVIDIA_IMAGE_STEPS (default 16), NVIDIA_RPM (default 35), NVIDIA_IMAGE_URL (self-hosted NIM instead of the hosted API).
+#
+# Jobs: prepare -> (flow_laptop / flow, both OFF) -> make.
+#   prepare:     GitHub-hosted, package runs only. Makes the voiceover and works out the word timing by FORCED ALIGNMENT of the known
+#                script (falls back to Whisper timing, then to an estimate) and uploads them as the "flow-prep" artifact. The make job
+#                reuses that voice and timing when the narration hash matches (log line "VOICE CASE:").
+#   flow_laptop: Google Flow on the home laptop (self-hosted runner). OFF: runs only when the repository variable FLOW_IMAGES = "on".
+#   flow:        OLD cloud Flow version. OFF: runs only when FLOW_IMAGES = "on" and FLOW_RUNNER = "cloud".
+#   make:        GitHub-hosted, always runs afterwards (also when prepare failed). Makes every image with the providers above (or uses
+#                Flow images when Flow is switched back on), renders, puts the video on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos,
+#                pipeline/drive_host.py) and the public Drive link is what Buffer gets; the old temporary host link is only a fallback.
+# Switch Flow back on later: set the repository variable FLOW_IMAGES = "on" (Flow images are then used first, the providers fill gaps).
 # Python packages: prepare and make install the SAME pinned versions (constraints.txt, CPU torch 2.8.0) on Ubuntu 24.04.
 
 on:
@@ -83,7 +76,6 @@ concurrency:
 
 jobs:
   prepare:
-    if: vars.FLOW_ENABLED != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -96,8 +88,6 @@ jobs:
         env:
           PACKAGE_INPUT: ${{ inputs.package }}
         run: |
-          # Nothing about the Flow login is checked here. If no login works, the Flow job fails by itself and the make job still makes
-          # every image with the normal providers.
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             cp jobs/package.json /tmp/package.json
           else
@@ -106,7 +96,7 @@ jobs:
           if [ -s /tmp/package.json ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::No package given (not a package run), Flow is skipped"
+            echo "::notice::No package given (not a package run), the make job makes the voice itself"
           fi
 
       - uses: actions/setup-python@v5
@@ -143,7 +133,7 @@ jobs:
             ~/.cache/torch
           key: whisperx-large-v3-turbo-hi-v2
 
-      - name: Prepare Flow prompts (voice, forced-alignment timing, then scene-tagged prompts)
+      - name: Prepare voice and forced-alignment word timing
         id: prep
         if: steps.pkg.outputs.go == 'true'
         env:
@@ -160,7 +150,7 @@ jobs:
           python pipeline/flow_images.py prepare --package /tmp/package.json \
             --prompts flow-batch/prompts/shorts_flow.json --meta flow-batch/prompts/shorts_flow_meta.json \
             --voice flow-batch/prompts/shorts_flow_voice.wav \
-            || echo "::warning::Flow prompt preparation failed, Flow is skipped"
+            || echo "::warning::Voice preparation failed, the make job makes the voice itself"
 
       - name: Upload prepared voice, word timing and tagged prompts
         if: steps.prep.outputs.flow == 'true'
@@ -176,11 +166,11 @@ jobs:
           retention-days: 3
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # Flow on the HOME LAPTOP (default). Same browser setup as "Flow Batch Images", which works. Images -> Google Drive -> make job.
+  # Flow on the HOME LAPTOP. OFF for now: runs only when the repository variable FLOW_IMAGES = "on".
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow_laptop:
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_RUNNER != 'cloud'
+    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_IMAGES == 'on' && vars.FLOW_RUNNER != 'cloud'
     runs-on: self-hosted
     timeout-minutes: 210
     outputs:
@@ -362,11 +352,11 @@ jobs:
           echo "Deleted the local images (they are on Google Drive)."
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # OLD cloud Flow job (Playwright Chromium on a GitHub VM). Only when the repository variable FLOW_RUNNER = "cloud".
+  # OLD cloud Flow job (Playwright Chromium on a GitHub VM). OFF: only when FLOW_IMAGES = "on" and FLOW_RUNNER = "cloud".
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_RUNNER == 'cloud'
+    if: needs.prepare.outputs.flow == 'true' && vars.FLOW_IMAGES == 'on' && vars.FLOW_RUNNER == 'cloud'
     runs-on: ubuntu-24.04
     timeout-minutes: 125
     steps:
@@ -580,6 +570,14 @@ jobs:
           chmod +x "$HOME/bin/rclone"
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
+      - name: Check the image keys (names only, never the values)
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          if [ -n "$NVIDIA_API_KEY" ]; then echo "NVIDIA_API_KEY is set: NVIDIA FLUX 3 Image Klein makes the images first"; else echo "::warning::Secret NVIDIA_API_KEY is not set, images go straight to Cloudflare"; fi
+          if [ -n "$CF_API_TOKEN" ]; then echo "Cloudflare is set as the second image source"; else echo "::warning::Secret CF_API_TOKEN is not set, Cloudflare is skipped"; fi
+
       - name: Make the video and publish it
         id: make
         env:
@@ -602,6 +600,15 @@ jobs:
           HF_TOKEN_6: ${{ secrets.HF_TOKEN_6 }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           FISH_API_KEY: ${{ secrets.FISH_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_API_KEY_2: ${{ secrets.NVIDIA_API_KEY_2 }}
+          NVIDIA_API_KEY_3: ${{ secrets.NVIDIA_API_KEY_3 }}
+          NVIDIA_API_KEY_4: ${{ secrets.NVIDIA_API_KEY_4 }}
+          NVIDIA_API_KEY_5: ${{ secrets.NVIDIA_API_KEY_5 }}
+          NVIDIA_API_KEY_6: ${{ secrets.NVIDIA_API_KEY_6 }}
+          NVIDIA_IMAGE_URL: ${{ vars.NVIDIA_IMAGE_URL }}
+          NVIDIA_IMAGE_STEPS: ${{ vars.NVIDIA_IMAGE_STEPS || '16' }}
+          NVIDIA_RPM: ${{ vars.NVIDIA_RPM || '35' }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID_2: ${{ secrets.CF_ACCOUNT_ID_2 }}
@@ -621,7 +628,7 @@ jobs:
           BUFFER_YOUTUBE_CHANNEL_ID: ${{ vars.BUFFER_YOUTUBE_CHANNEL_ID || secrets.BUFFER_YOUTUBE_CHANNEL_ID }}
           BUFFER_INSTAGRAM_CHANNEL_ID: ${{ vars.BUFFER_INSTAGRAM_CHANNEL_ID || secrets.BUFFER_INSTAGRAM_CHANNEL_ID }}
           BUFFER_FACEBOOK_CHANNEL_ID: ${{ vars.BUFFER_FACEBOOK_CHANNEL_ID || secrets.BUFFER_FACEBOOK_CHANNEL_ID }}
-          IMAGE_PROVIDER_ORDER: ${{ vars.IMAGE_PROVIDER_ORDER || 'cloudflare,pollinations,hfspace' }}
+          IMAGE_PROVIDER_ORDER: ${{ vars.SHORTS_IMAGE_ORDER || 'nvidia,cloudflare,pollinations,hfspace' }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: |
