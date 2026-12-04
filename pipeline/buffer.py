@@ -4,6 +4,9 @@ BUFFER_TOKEN comes from a GitHub Secret. The channel ids come from repository va
 BUFFER_YOUTUBE_CHANNEL_ID, BUFFER_INSTAGRAM_CHANNEL_ID and (optional) BUFFER_FACEBOOK_CHANNEL_ID.
 The token is never logged: every message that leaves this module is passed through redact().
 
+Posting time: now + 60 seconds, unless the package (env PACKAGE) carries "publish_at" (ISO time, UTC) that is still in the future.
+The Shorts Queue workflow (.github/workflows/shorts_queue.yml) sets it so the queued videos go out one every 4 hours.
+
 Thumbnail: Buffer's API rejects a custom thumbnail image on a video (thumbnailUrl), so the renderer puts the thumbnail at the very end of the
 video (pipeline/thumb_frame.py) and publish() takes the position of that frame in milliseconds. It is sent as the video asset's
 metadata.thumbnailOffset. Buffer supports it for Instagram (also TikTok and Pinterest) only, so only the Instagram post gets it; YouTube and
@@ -111,7 +114,19 @@ def _post(token, name, channel_id, text, due_at, video_url, metadata, thumb_offs
 
 
 def due_at(seconds=60):
+    """Posting time (UTC). The package's \"publish_at\" when it is later than now + seconds, otherwise now + seconds."""
     d = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=seconds)
+    try:
+        want = str(json.loads(os.environ.get('PACKAGE') or '{}').get('publish_at') or '').strip()
+        if want:
+            w = datetime.datetime.fromisoformat(want.replace('Z', '+00:00'))
+            if w.tzinfo is None:
+                w = w.replace(tzinfo=datetime.timezone.utc)
+            if w > d:
+                d = w.astimezone(datetime.timezone.utc)
+                log('scheduled for the package time ' + d.strftime('%Y-%m-%d %H:%M UTC'))
+    except Exception:  # noqa
+        pass
     return d.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (d.microsecond // 1000)
 
 

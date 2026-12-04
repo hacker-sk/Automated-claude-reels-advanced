@@ -1,0 +1,107 @@
+name: Shorts Queue
+
+# Claude puts finished Shorts packages in jobs/queue/ (one file per video, numbered so the order is clear: 01-name.json, 02-name.json ...).
+# This workflow starts them ONE AT A TIME in "Hindi Shorts" (shorts.yml: Flow images on the laptop, Drive, video, Buffer):
+#   - it starts when files are pushed to jobs/queue/, and again every time a Hindi Shorts run ends, until the queue is empty;
+#   - it never starts a package while a Hindi Shorts run is still going or waiting;
+#   - every package gets "publish_at" so Buffer posts one video every SHORTS_INTERVAL_HOURS (default 4). The first one is set
+#     SHORTS_FIRST_DELAY_MIN minutes (default 120) after it is started, so the video has time to be made;
+#     a time that has already passed means "post as soon as the video is ready";
+#   - a started package moves to jobs/done/, a file that is not valid JSON moves to jobs/failed/;
+#   - the last planned posting time is kept in state/shorts_schedule.json.
+# One video RIGHT NOW (no schedule): push jobs/package.json instead, as before.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "jobs/queue/*.json"
+  workflow_run:
+    workflows: ["Hindi Shorts"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: shorts-queue
+  cancel-in-progress: false
+
+jobs:
+  next:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Start the next package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTERVAL_HOURS: ${{ vars.SHORTS_INTERVAL_HOURS || '4' }}
+          FIRST_DELAY_MIN: ${{ vars.SHORTS_FIRST_DELAY_MIN || '120' }}
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          files=(jobs/queue/*.json)
+          if [ ${#files[@]} -eq 0 ]; then echo "The queue is empty"; exit 0; fi
+
+          busy=$(gh run list --workflow shorts.yml --limit 30 --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$busy" != "0" ]; then
+            echo "A Hindi Shorts run is still going or waiting; the queue continues when it ends."
+            exit 0
+          fi
+
+          started=""
+          for f in "${files[@]}"; do
+            if ! jq -e 'type == "object"' "$f" > /dev/null 2>&1; then
+              echo "::error::$f is not valid JSON, moved to jobs/failed/"
+              mkdir -p jobs/failed
+              git mv "$f" "jobs/failed/$(basename "$f")"
+              continue
+            fi
+
+            now=$(date -u +%s)
+            last=0
+            if [ -f state/shorts_schedule.json ]; then last=$(jq -r '.last_epoch // 0' state/shorts_schedule.json); fi
+            slot=$(( last + INTERVAL_HOURS * 3600 ))
+            earliest=$(( now + FIRST_DELAY_MIN * 60 ))
+            if [ "$slot" -lt "$earliest" ]; then slot=$earliest; fi
+            publish_at=$(date -u -d "@$slot" +%Y-%m-%dT%H:%M:%SZ)
+
+            jq --arg t "$publish_at" '. + {publish_at: $t}' "$f" > /tmp/pkg.json
+            before=$(gh run list --workflow shorts.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+            if ! jq -n --rawfile p /tmp/pkg.json '{package: $p}' | gh workflow run shorts.yml --ref main --json; then
+              echo "::error::Could not start Hindi Shorts for $f; it stays in the queue"
+              break
+            fi
+            # wait until the new run shows up, so a second trigger does not start another one
+            for i in $(seq 1 12); do
+              sleep 5
+              cur=$(gh run list --workflow shorts.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+              if [ "$cur" != "$before" ]; then break; fi
+            done
+
+            mkdir -p jobs/done state
+            git mv "$f" "jobs/done/$(basename "$f")"
+            printf '{"last":"%s","last_epoch":%s}\n' "$publish_at" "$slot" > state/shorts_schedule.json
+            git add state/shorts_schedule.json
+            started="$(basename "$f") -> posts at $publish_at"
+            break
+          done
+
+          if git diff --cached --quiet; then echo "Nothing to save"; exit 0; fi
+          git commit -m "Shorts queue: ${started:-moved invalid files}"
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin HEAD:main; then break; fi
+            sleep $(( i * 5 ))
+          done
+          echo "### Shorts Queue" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Started: ${started:-none}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Still waiting in the queue: $(ls jobs/queue/*.json 2>/dev/null | wc -l)" >> "$GITHUB_STEP_SUMMARY"
