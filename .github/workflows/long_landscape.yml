@@ -22,14 +22,20 @@ name: Long Landscape Video
 #            an earlier failed / cancelled run left on the laptop (never uploaded) are RESCUED into flow-batch/long_images and sent to Drive
 #            at once (recover_images.js), so a re-run only makes the missing ones. The prompts are made in BATCHES of FLOW_LONG_CHUNK
 #            (default 15) in one run with the same signed-in Chrome, with a random pause of FLOW_LONG_PAUSE_MIN..FLOW_LONG_PAUSE_MAX minutes
-#            (default 5..10, never more than 10) between batches. Finished images are rescued into flow-batch/long_images and copied to Google
+#            (default 4..8, never more than 10) between batches. Finished images are rescued into flow-batch/long_images and copied to Google
 #            Drive every ~45 seconds while the run goes (also during block waits and pauses) and after every batch (image_sidecar.js);
-#            pass 1 up to 240 min; pass 2 restarts Chrome and makes only what is still missing (up to 60 min more).
+#            pass 1 up to 330 min; pass 2 restarts Chrome and makes only what is still missing (up to 120 min more).
+#            "Unusual activity" blocks: every chance is used. Inside a batch Flow is reloaded and the missing prompts are submitted again up to
+#            5 times (waits of FLOW_BLOCK_WAITS = 4-8 min each); after that up to 10 more attempts follow inside the same run (LONG_FRESH_CAP /
+#            LONG_BLOCK_SESSIONS, waits 90 / 240 / 480 / 720 / 900 s, the last one repeats), up to 6 normal rounds (LONG_ROUNDS), and then pass 2.
 #            After the run the images go to Google Drive (<DRIVE_FOLDER or FlowBatch>/long-<package hash>), the copy is CHECKED with rclone,
 #            and only then are they deleted from the laptop. Without a verified Drive copy they stay on the laptop and are also uploaded as the
 #            "long-images" artifact (the make job uses that). The job fails when an image is still missing, so no video is made from a
 #            half set; run the same package again to continue.
-#            Model: Nano Banana 2.1, or the variable FLOW_LONG_MODEL / FLOW_MODEL. Needs the repository secret RCLONE_CONF for the Drive hand-off.
+#            Model: Nano Banana Lite (it matches the Flow name "Nano Banana 2 Lite"), or the variable FLOW_LONG_MODEL. Needs the repository
+#            secret RCLONE_CONF for the Drive hand-off.
+#            ZAPI Random delay: 6 to 15 sec (flow-batch/ext_delay.js, FLOW_DELAY_MIN / FLOW_DELAY_MAX). Idle cursor drift on the Flow page
+#            during the long waits is on (flow-batch/human.js, FLOW_IDLE=off switches it off).
 #            The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
 #   make:    GitHub-hosted. Takes the images from Google Drive (or the artifact) and only joins images + voice into output/video.mp4.
 #            No image generation, no voice, no music, no transitions, no pan/zoom, no captions.
@@ -41,8 +47,8 @@ name: Long Landscape Video
 #              (scope youtube.upload). Variables: YT_UPLOAD=off (no upload), YT_PRIVACY / YT_HI_PRIVACY (private default | unlisted | public),
 #              YT_CATEGORY (22), YT_LANGUAGE (en videos; a Hindi video always uploads as hi), YT_MADE_FOR_KIDS (false), YT_TAGS / YT_HI_TAGS (comma separated).
 # Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per batch, default 15; 0 = all in one session),
-#            FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX (minutes of random pause between batches, default 5 / 10, capped at 10; MIN=0 = no pause),
-#            FLOW_LONG_MODEL (default FLOW_MODEL, else Nano Banana 2.1), DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it).
+#            FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX (minutes of random pause between batches, default 4 / 8, capped at 10; MIN=0 = no pause),
+#            FLOW_LONG_MODEL (default Nano Banana Lite), DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it).
 
 on:
   push:
@@ -184,7 +190,7 @@ jobs:
     needs: prepare
     if: needs.prepare.result == 'success'
     runs-on: self-hosted
-    timeout-minutes: 420
+    timeout-minutes: 600
     outputs:
       drive_ok: ${{ steps.drive.outputs.verified }}
       drive_sub: ${{ steps.sub.outputs.name }}
@@ -292,16 +298,23 @@ jobs:
       - name: Flow images, pass 1 (batches with pauses, one run)
         id: pass1
         continue-on-error: true
-        timeout-minutes: 268
+        timeout-minutes: 360
         working-directory: flow-batch
         env:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
-          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || 'Nano Banana Lite' }}
           FLOW_URL: https://flow.google.com/
           LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
-          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '5' }}
-          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '10' }}
-          LONG_BUDGET_MIN: "240"
+          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '4' }}
+          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '8' }}
+          LONG_BUDGET_MIN: "330"
+          # "Unusual activity" blocks: use every chance. 5 reloads inside a batch (random 4-8 min waits), then up to 10 more attempts in the
+          # same run (waits in seconds, the last repeats), up to 6 normal rounds, and the pass 2 step after that.
+          FLOW_BLOCK_WAITS: "4-8"
+          LONG_FRESH_CAP: "10"
+          LONG_BLOCK_SESSIONS: "10"
+          LONG_BLOCK_WAITS_S: "90,240,480,720,900"
+          LONG_ROUNDS: "6"
           # Google Drive copy every ~45 s and after every batch (run_long_laptop.js skips it when RCLONE_CONF is empty).
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
@@ -323,16 +336,21 @@ jobs:
         id: pass2
         if: always() && steps.pass1.outcome == 'failure'
         continue-on-error: true
-        timeout-minutes: 82
+        timeout-minutes: 142
         working-directory: flow-batch
         env:
           FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
-          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || 'Nano Banana Lite' }}
           FLOW_URL: https://flow.google.com/
           LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
-          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '5' }}
-          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '10' }}
-          LONG_BUDGET_MIN: "60"
+          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '4' }}
+          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '8' }}
+          LONG_BUDGET_MIN: "120"
+          FLOW_BLOCK_WAITS: "4-8"
+          LONG_FRESH_CAP: "10"
+          LONG_BLOCK_SESSIONS: "10"
+          LONG_BLOCK_WAITS_S: "90,240,480,720,900"
+          LONG_ROUNDS: "6"
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
           LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
