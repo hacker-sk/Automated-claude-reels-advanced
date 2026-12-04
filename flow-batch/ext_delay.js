@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 
-// Sets the ZAPI FLOW "Random delay from X to Y sec" fields (default 10 to 25, override with FLOW_DELAY_MIN / FLOW_DELAY_MAX).
+// Sets the ZAPI FLOW "Random delay from X to Y sec" fields (default 6 to 15, override with FLOW_DELAY_MIN / FLOW_DELAY_MAX).
 // Called from human.js right after the extension page is opened, so it runs before the queue is started.
 // Clicks each field with the human mouse path, selects the old value, types the new one slowly, then re-reads it.
 // Best effort: never throws. Writes debug/02e-random-delay.json and a screenshot.
@@ -66,8 +66,8 @@ async function setField(ui, which, value, H) {
 }
 
 async function applyRandomDelay(ui, H) {
-  const min = parseInt(process.env.FLOW_DELAY_MIN || "10", 10);
-  const max = parseInt(process.env.FLOW_DELAY_MAX || "25", 10);
+  const min = parseInt(process.env.FLOW_DELAY_MIN || "6", 10);
+  const max = parseInt(process.env.FLOW_DELAY_MAX || "15", 10);
   const report = { wanted: [min, max], before: null, types: null, after: null, ok: false, error: null };
   try {
     if (!(min >= 1 && max > min)) throw new Error("bad FLOW_DELAY_MIN/MAX: " + min + "/" + max);
