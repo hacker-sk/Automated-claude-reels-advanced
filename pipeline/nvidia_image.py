@@ -8,18 +8,20 @@ when the image order (HINDI_IMAGE_ORDER, set from IMAGE_PROVIDER_ORDER by pipeli
 
 Qwen-Image NIM path:
   QWEN_NIM = 'nvcr.io/nim/qwen/qwen-image:1.0.2-variant' (override with NVIDIA_QWEN_NIM). The path is the downloadable NIM container;
-  its model part (qwen/qwen-image) is also the NVIDIA API catalogue model, so the hosted address is built from it:
-  https://ai.api.nvidia.com/v1/genai/qwen/qwen-image. A GitHub runner has no GPU and cannot run the container itself; to use the
-  container on your own GPU machine, run it there (docker run ... nvcr.io/nim/qwen/qwen-image:1.0.2-variant, optionally with
-  -e NIM_MODEL_VERSION=qwen-image or qwen-image-2512) and set NVIDIA_IMAGE_URL=http://<host>:8000/v1/infer; no key is needed then.
+  its model part (qwen/qwen-image) is also the NVIDIA API catalogue model, so the hosted addresses are built from it.
+  A GitHub runner has no GPU and cannot run the container itself; to use the container on your own GPU machine, run it there
+  (docker run ... nvcr.io/nim/qwen/qwen-image:1.0.2-variant, optionally with -e NIM_MODEL_VERSION=qwen-image or qwen-image-2512)
+  and set NVIDIA_IMAGE_URL=http://<host>:8000/v1/infer; no key is needed then.
 
 Environment:
   NVIDIA_API_KEY, NVIDIA_API_KEY_2 ... _6   keys from build.nvidia.com (nvapi-...). A key that is refused or out of credits
-                                            (HTTP 401/402/403) is skipped for that model for the rest of the run.
+                                            (HTTP 401/402/403) is skipped for that address for the rest of the run.
   NVIDIA_IMAGE_MODEL    optional. 'qwen-image' (default) or 'flux-3-image-klein'.
   NVIDIA_FALLBACK_MODEL optional. The second NVIDIA model, default 'flux-3-image-klein'. Set it to 'none' to use only one model.
   NVIDIA_QWEN_NIM       optional. The Qwen-Image NIM path, default nvcr.io/nim/qwen/qwen-image:1.0.2-variant.
   NVIDIA_IMAGE_URL      optional. Self-hosted NIM address for the MAIN model (e.g. http://my-gpu-host:8000/v1/infer).
+  NVIDIA_QWEN_URL       optional. One exact hosted Qwen-Image address (skips the address list below).
+  NVIDIA_QWEN_MODEL_ID  optional. Model id for the OpenAI-style address, default qwen/qwen-image.
   NVIDIA_QWEN_STEPS     optional, default 30 (Qwen-Image only).
   NVIDIA_QWEN_CFG       optional, default 4.0 (Qwen-Image guidance scale; higher follows the detailed prompt more strictly).
   NVIDIA_QWEN_NEGATIVE  optional, replaces NEGATIVE below (Qwen-Image only).
@@ -27,10 +29,16 @@ Environment:
   NVIDIA_RPM            optional, the hosted limit in requests per minute PER KEY (default 40).
   NVIDIA_RPM_MARGIN     optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
 
+Hosted Qwen-Image address: the first run got 404 from https://ai.api.nvidia.com/v1/genai/qwen/qwen-image, and NVIDIA does not publish
+the hosted route in its docs, so the provider tries a short list (_qwen_candidates): the OpenAI-style
+https://integrate.api.nvidia.com/v1/images/generations with model qwen/qwen-image, then the /v1/genai/ routes for qwen-image and
+qwen-image-2512. A 404 (or a refused key) moves on to the next address; the first address that makes an image is used for every later
+scene and is named in the log ("Qwen-Image works at ..."). If none works, FLUX 3 Image Klein takes over as before.
+
 Request shapes: the Qwen-Image body is sent in a short ladder, richest first: prompt + size + steps + seed + cfg_scale +
 negative_prompt, then simpler bodies, then the model's native size. The first shape the API accepts is remembered for the rest of the
-run. If the Qwen endpoint is refused or missing, the second model takes over. The negative prompt keeps letters, watermarks and blur
-out of the picture, so the image_prompt itself never needs negative words (which can make a model draw the thing).
+run. The negative prompt keeps letters, watermarks and blur out of the picture, so the image_prompt itself never needs negative words
+(which can make a model draw the thing).
 
 Prompt length: prompts are sent as written, with no style or length rule. Only a safety ceiling of MAX_PROMPT characters (8000, the
 same number as MAX_PROMPT in pipeline/package.py) cuts a runaway prompt.
@@ -94,12 +102,35 @@ def hosted_from_nim(path):
 
 
 HOSTED = {'qwen-image': hosted_from_nim(_nim_path()), 'flux-3-image-klein': FLUX_URL}
+OPENAI_URL = 'https://integrate.api.nvidia.com/v1/images/generations'
+
+
+def _qwen_candidates():
+    """Hosted Qwen-Image addresses to try, in order. The first run answered 404 on the /v1/genai/qwen/qwen-image route, so the
+    provider walks this list: a 404 marks an address dead for the rest of the run and the next one is tried. The address that
+    makes the first image is kept. NVIDIA_QWEN_URL (one exact address) skips the list."""
+    own = (os.environ.get('NVIDIA_QWEN_URL') or '').strip()
+    if own:
+        return [(own, 'openai' if own.rstrip('/').endswith('/images/generations') else 'genai')]
+    g = HOSTED['qwen-image']
+    out = [(OPENAI_URL, 'openai'), (g, 'genai'), (g + '-2512', 'genai'),
+           ('https://ai.api.nvidia.com/v1/genai/qwen/qwen-image-2512', 'genai'),
+           ('https://ai.api.nvidia.com/v1/images/generations', 'openai')]
+    seen, res = set(), []
+    for u, k in out:
+        if u not in seen:
+            seen.add(u)
+            res.append((u, k))
+    return res
+
 
 _lock = threading.Lock()
-_dead = set()      # (model, key label) pairs that were refused or are out of credits
+_dead = set()      # (address, key label) pairs that were refused or are out of credits
 _used = {}         # key label -> deque of the send times (planned) of its most recent requests, at most `cap` long
 _cool = {}         # key label -> time before which the key is left alone (after a 429 / 5xx answer)
-_good = {}         # model -> index of the request shape that the API accepted last
+_good = {}         # (model, url) -> index of the request shape that the API accepted last
+_gone = set()      # addresses that answered 404 (route does not exist)
+_won = {}          # model -> (url, kind) that made an image
 _blocked = set()   # prompts that every NVIDIA try refused (a second renderer attempt goes straight to Cloudflare)
 _rh = None
 
@@ -227,7 +258,12 @@ def _image_from(data):
     else:
         if 'FILTER' in reason:
             raise Blocked('NVIDIA content filter blocked this prompt (' + reason + ')')
-        b64 = data.get('image') or ((data.get('data') or [{}])[0] or {}).get('b64_json') or ''
+        d0 = ((data.get('data') or [{}])[0] or {})
+        b64 = data.get('image') or d0.get('b64_json') or ''
+        if not b64 and d0.get('url'):
+            r = requests.get(d0['url'], timeout=120)
+            r.raise_for_status()
+            b64 = base64.b64encode(r.content).decode()
     if not b64:
         raise RuntimeError('NVIDIA returned no image: ' + str(data)[:200])
     if b64.startswith('data:'):
@@ -257,7 +293,7 @@ def _url_for(model):
     return HOSTED[model]
 
 
-def _shapes(model, prompt, w, h, seed, gw, gh):
+def _shapes(model, prompt, w, h, seed, gw, gh, kind='genai'):
     """The request bodies to try for a model, richest first. The API's 400/422 answer moves on to the next one."""
     p = prompt[:MAX_PROMPT]
     base = {'prompt': p, 'width': w, 'height': h}
@@ -267,30 +303,72 @@ def _shapes(model, prompt, w, h, seed, gw, gh):
     steps = _int_env('NVIDIA_QWEN_STEPS', 30)
     cfg = _float_env('NVIDIA_QWEN_CFG', 4.0)
     neg = (os.environ.get('NVIDIA_QWEN_NEGATIVE') or NEGATIVE).strip()
+    if kind == 'openai':
+        mid = os.environ.get('NVIDIA_QWEN_MODEL_ID') or 'qwen/qwen-image'
+        o = {'model': mid, 'prompt': p, 'n': 1, 'response_format': 'b64_json'}
+        return [dict(o, size='%dx%d' % (nw, nh), negative_prompt=neg, seed=seed, steps=steps, cfg_scale=cfg),
+                dict(o, size='%dx%d' % (nw, nh), seed=seed), dict(o, size='%dx%d' % (w, h)), dict(o, size='1024x1024'),
+                {'model': mid, 'prompt': p}]
     rich = dict(base, steps=steps, seed=seed, cfg_scale=cfg, negative_prompt=neg)
     return [rich, dict(base, steps=steps, seed=seed, cfg_scale=cfg), dict(base, steps=steps, seed=seed), dict(base, seed=seed), base,
             {'prompt': p, 'width': nw, 'height': nh, 'steps': steps, 'cfg_scale': cfg, 'negative_prompt': neg},
             {'prompt': p, 'width': nw, 'height': nh, 'steps': steps}, {'prompt': p, 'width': nw, 'height': nh}, {'prompt': p}]
 
 
+class _Gone(RuntimeError):
+    """The address answered 404: the route does not exist."""
+
+
 def _call(model, prompt, gw, gh):
-    """One picture from one NVIDIA model. Raises Blocked when the content filter refuses, RuntimeError for any other problem."""
+    """One picture from one NVIDIA model, trying each known address for it. Raises Blocked or RuntimeError."""
     url = _url_for(model)
-    self_hosted = url.rstrip('/') != HOSTED[model]
+    if url.rstrip('/') != HOSTED[model] or model != 'qwen-image':
+        return _call_at(model, prompt, gw, gh, url, 'openai' if url.rstrip('/').endswith('/images/generations') else 'genai')
+    with _lock:
+        won = _won.get(model)
+    cands = [won] if won else [c for c in _qwen_candidates() if c[0] not in _gone]
+    last = 'no working Qwen-Image address (every address answered 404); set NVIDIA_QWEN_URL or NVIDIA_IMAGE_URL'
+    for u, kind in cands:
+        try:
+            im = _call_at(model, prompt, gw, gh, u, kind)
+        except _Gone as e:
+            with _lock:
+                _gone.add(u)
+            log(NAMES[model] + ': ' + u + ' answered 404, trying the next address')
+            last = str(e)
+            continue
+        except Blocked:
+            raise
+        except RuntimeError as e:
+            if won:
+                raise
+            log(NAMES[model] + ': ' + u + ' did not work (' + str(e)[:120] + '), trying the next address')
+            last = str(e)
+            continue
+        with _lock:
+            if model not in _won:
+                _won[model] = (u, kind)
+                log(NAMES[model] + ' works at ' + u + ', using it for the rest of the run')
+        return im
+    raise RuntimeError(last)
+
+
+def _call_at(model, prompt, gw, gh, url, kind):
+    self_hosted = bool(url) and url == (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
     keys = api_keys()
     if not keys and not self_hosted:
         raise RuntimeError('NVIDIA_API_KEY not set')
     if not keys:
         keys = [('self-hosted NIM', '')]
     w, h = size_for(gw, gh)
-    shapes = _shapes(model, prompt, w, h, random.randint(1, 2147483646), gw, gh)
-    vi = min(_good.get(model, 0), len(shapes) - 1)
+    shapes = _shapes(model, prompt, w, h, random.randint(1, 2147483646), gw, gh, kind)
+    vi = min(_good.get((model, url), 0), len(shapes) - 1)
     last = ''
     tries = 0
     while tries < MAX_TRIES:
         tries += 1
         with _lock:
-            live = [k for k in keys if (model, k[0]) not in _dead]
+            live = [k for k in keys if (url, k[0]) not in _dead]
         if not live:
             raise RuntimeError('NVIDIA HTTP 402: every NVIDIA key is refused or out of credits for ' + NAMES[model])
         label, key, wait = _reserve(live)
@@ -309,13 +387,15 @@ def _call(model, prompt, gw, gh):
         if r.status_code == 200:
             im = _image_from(r.json())
             with _lock:
-                _good[model] = vi
-            log(label + ' made an image with ' + NAMES[model] + ' (' + str(body.get('width', 'default')) + 'x' + str(body.get('height', 'default')) + ', shape ' + str(vi + 1) + ')')
+                _good[(model, url)] = vi
+            log(label + ' made an image with ' + NAMES[model] + ' (' + str(body.get('width', body.get('size', 'default'))) + 'x' + str(body.get('height', '')) + ', shape ' + str(vi + 1) + ')')
             return im
         text = r.text[:200]
+        if r.status_code == 404:
+            raise _Gone('NVIDIA HTTP 404 from ' + NAMES[model] + ' at ' + url + ': ' + text[:100])
         if r.status_code in (401, 402, 403):
             with _lock:
-                _dead.add((model, label))
+                _dead.add((url, label))
             last = 'NVIDIA HTTP ' + str(r.status_code) + ': ' + text
             log(label + ' refused or out of credits for ' + NAMES[model] + ' (HTTP ' + str(r.status_code) + '), switching key: ' + text[:150])
             continue
@@ -402,6 +482,7 @@ def install(rh):
     primary = _primary()
     fb = _fallback(primary)
     url = (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
-    log('provider "nvidia" installed (' + NAMES[primary] + (' from NIM ' + _nim_path() + ' -> ' + _url_for(primary) if primary == 'qwen-image' else '') +
+    where = (' from NIM ' + _nim_path() + ', hosted addresses tried in turn' if primary == 'qwen-image' and not url else '')
+    log('provider "nvidia" installed (' + NAMES[primary] + where +
         (', ' + NAMES[fb] + ' as the second model' if fb else '') + ', ' +
         ('self-hosted NIM' if url else 'hosted API') + ', ' + str(len(api_keys())) + ' key(s), ' + str(_cap()) + ' requests per minute per key)')
