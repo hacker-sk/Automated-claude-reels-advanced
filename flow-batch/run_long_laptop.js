@@ -33,6 +33,11 @@
 //      Flow tab open and the next batch continues in it: no reload, no history warm-up, no new Library, same project and collection.
 //      Flow is only loaded again when the previous batch was blocked (all its in-session retries used) or made no image, when the kept tab
 //      shows the unusual-activity notice or is gone, and in the first batch of every pass. FLOW_REUSE_TAB=off switches the reuse off.
+//  12. WAITS AFTER A BLOCK ARE RANDOM AND DO NOT GROW (2026-12-05): both the waits before the reloads inside a batch (run_flow.js, 5 retries)
+//      and the waits before the extra attempts of this run (run_long.js) used to get longer every time (1.5-2.5 min up to 10-15 min, or
+//      120 s up to 20 min). Now every wait is drawn the same way: mostly between FLOW_BLOCK_WAIT_MIN (default 4) and FLOW_BLOCK_WAIT_MAX
+//      (default 10) minutes, and with the chance FLOW_BLOCK_WAIT_LONG_CHANCE (default 0.12) a longer one between that maximum and
+//      FLOW_BLOCK_WAIT_LONG_MAX (default 15) minutes. FLOW_BLOCK_WAITS and LONG_BLOCK_WAITS_S are not used on the laptop any more.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -53,9 +58,36 @@ function patch(src, list, label) {
   return src;
 }
 
+// Random wait after a block, in seconds (shared text for run_flow_patched_long.js and run_long.js, see item 12).
+const BLOCK_WAIT_FN = [
+  'function __blockWaitSec() {',
+  '  const num = (v, d) => { const x = parseFloat(v); return isNaN(x) ? d : x; };',
+  '  const lo = Math.max(1, num(process.env.FLOW_BLOCK_WAIT_MIN, 4));',
+  '  const hi = Math.max(lo, num(process.env.FLOW_BLOCK_WAIT_MAX, 10));',
+  '  const longHi = Math.max(hi, num(process.env.FLOW_BLOCK_WAIT_LONG_MAX, 15));',
+  '  const chance = Math.min(1, Math.max(0, num(process.env.FLOW_BLOCK_WAIT_LONG_CHANCE, 0.12)));',
+  '  const long = longHi > hi && Math.random() < chance;',
+  '  return Math.round((long ? hi + Math.random() * (longHi - hi) : lo + Math.random() * (hi - lo)) * 60);',
+  '}'
+].join("\n");
+
+// Put into run_flow_patched_long.js just before it compiles the patched run_flow source: the 5 in-batch block retries wait a random time too.
+const FLOW_WAIT_TO = [
+  BLOCK_WAIT_FN.replace("function __blockWaitSec()", "global.__blockWaitSec = function ()").replace(/\}$/, "};"),
+  '{',
+  '  const WAIT_OLD = "const waitMs = Math.round((w[0] + Math.random() * (w[1] - w[0])) * 1000);";',
+  '  if (src.split(WAIT_OLD).length === 2) {',
+  '    src = src.replace(WAIT_OLD, () => "const waitMs = Math.round(global.__blockWaitSec() * 1000);");',
+  '    console.log("run_flow patch applied: random-block-waits (laptop, mostly 4-10 min, rarely up to 15)");',
+  '  } else console.log("::warning::run_flow patch random-block-waits NOT applied (anchor not found exactly once)");',
+  '}',
+  '// Compile the patched source as if it were run_flow.js itself (same __dirname, same require paths).'
+].join("\n");
+
 // 1) generated copy of run_flow_patched.js that works on run_flow_long.js
 const fp = patch(read("run_flow_patched.js"), [
-  { name: "patched -> long source", from: 'const FILE = path.join(__dirname, "run_flow.js");', to: 'const FILE = path.join(__dirname, "run_flow_long.js");' }
+  { name: "patched -> long source", from: 'const FILE = path.join(__dirname, "run_flow.js");', to: 'const FILE = path.join(__dirname, "run_flow_long.js");' },
+  { name: "random block waits inside a batch", from: "// Compile the patched source as if it were run_flow.js itself (same __dirname, same require paths).", to: FLOW_WAIT_TO }
 ], "run_flow_patched.js");
 fs.writeFileSync(path.join(ROOT, "run_flow_patched_long.js"), fp);
 
@@ -66,7 +98,8 @@ const SLEEP_TO = [
   '// warm-up only before the first batch of this process (FLOW_LONG_WARMUP_EACH=true: before every batch). "" = the config.json default.',
   'function laptopWarmup() { laptopChunkNo += 1; return (laptopChunkNo > 1 && process.env.FLOW_LONG_WARMUP_EACH !== "true") ? "0" : (process.env.FLOW_COOLDOWN_IMAGES || ""); }',
   '// "1" = this batch continues in the Flow tab the previous batch left open (flow_tab_keep.js). Only after a healthy batch; call it AFTER laptopWarmup().',
-  'function laptopReuse() { return (laptopChunkNo > 1 && !globalThis.__laptopFresh && process.env.FLOW_REUSE_TAB !== "off") ? "1" : "0"; }'
+  'function laptopReuse() { return (laptopChunkNo > 1 && !globalThis.__laptopFresh && process.env.FLOW_REUSE_TAB !== "off") ? "1" : "0"; }',
+  BLOCK_WAIT_FN
 ].join("\n");
 
 const UPLOAD_TO = [
@@ -114,6 +147,7 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
   { name: "upload after every batch", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
   { name: "pause between batches", from: "runChunk(passNo, ci, miss.slice(i, i + CHUNK));", to: PAUSE_TO },
+  { name: "random wait before an extra attempt after a block", from: "const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];", to: "const w = __blockWaitSec();" },
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
 ], "run_long.js");
 
@@ -128,7 +162,7 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), images rescued + uploaded to Drive every ~45 s and after every batch)");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), images rescued + uploaded to Drive every ~45 s and after every batch)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
