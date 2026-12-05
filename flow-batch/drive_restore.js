@@ -3,8 +3,10 @@
 //   node drive_restore.js <drive sub-folder> <local folder> [package id]     (run inside flow-batch/)
 //   e.g.  node drive_restore.js long-0123abcd long_images 0123abcd
 //
-// The local folder is wiped first when it belongs to ANOTHER package (marker file <local folder>.vid holds the package id), so images of an
-// old video are never mixed into a new one. Then Drive > <DRIVE_FOLDER or FlowBatch>/<sub-folder> is copied into it (existing files are kept).
+// The local folder is set aside when it belongs to ANOTHER package (marker file <local folder>.vid holds the package id), so images of an
+// old video are never mixed into a new one. They are NOT deleted: they are moved to <local folder>_unsent_<old package id>, where the
+// workflow "Recover Flow Images" uploads them to Google Drive (long-<old package id>). Then Drive > <DRIVE_FOLDER or
+// FlowBatch>/<sub-folder> is copied into the local folder (existing files are kept).
 // Never fails the job: without RCLONE_CONF, without rclone or when the Drive folder does not exist yet, it just logs and carries on.
 const fs = require("fs");
 const os = require("os");
@@ -23,8 +25,19 @@ if (VID) {
   let old = "";
   try { old = fs.readFileSync(MARK, "utf8").trim(); } catch (e) {}
   if (old !== VID) {
-    console.log("New package (" + VID + "): clearing the old image folder " + path.basename(LOCAL) + (old ? " (it held package " + old + ")" : ""));
-    fs.rmSync(LOCAL, { recursive: true, force: true });
+    const n = count();
+    console.log("New package (" + VID + "): setting the old image folder " + path.basename(LOCAL) + " aside" + (old ? " (it held package " + old + ")" : ""));
+    let moved = false;
+    if (old && n > 0) {
+      let keep = LOCAL + "_unsent_" + old.replace(/[^A-Za-z0-9_-]/g, "_");
+      if (fs.existsSync(keep)) keep += "_" + Date.now();
+      try {
+        fs.renameSync(LOCAL, keep);
+        moved = true;
+        console.log("Kept the " + n + " image(s) of the old package in " + path.basename(keep) + " (not deleted; the workflow 'Recover Flow Images' uploads them to Google Drive).");
+      } catch (e) { console.log("::warning::Could not set the old images aside: " + String(e && e.message).slice(0, 120)); }
+    }
+    if (!moved) fs.rmSync(LOCAL, { recursive: true, force: true });
     try { fs.rmSync(path.join(__dirname, "long_debug"), { recursive: true, force: true }); } catch (e) {}
   }
   fs.mkdirSync(LOCAL, { recursive: true });
