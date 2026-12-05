@@ -9,26 +9,31 @@
 // saved file "<time>-[s100]_<first words of the prompt>.jpg". A file is only taken when
 //   - its tag belongs to a prompt of THIS package (long/long_flow.json) AND the words in its name are the start of that prompt
 //     (so leftovers of another video with the same tag numbers are ignored),
-//   - it is a real image of at least 10 KB with the wanted orientation (FLOW_ASPECT landscape -> wider than tall; portrait -> taller),
-//   - it is not still being written (older than 20 s),
+//   - it is a real image of at least 10 KB with the wanted shape (FLOW_ASPECT landscape -> about 16:9; portrait -> about 9:16;
+//     any other aspect name: only wider / taller than the other side is checked),
+//   - it is not still being written (older than RECOVER_MIN_AGE_MS, default 20 s),
 //   - the scene has no image in long_images/ yet.
 // A file without a tag (older runs) is taken when the words in its name are the start of exactly one prompt of this package.
 // Where it looks: everywhere under flow-batch/ (downloads/, home/Downloads, long_debug/, ...) and your real Downloads folder, except browser
 // profiles, node_modules and long_images itself, plus the folders in RECOVER_DIRS (separated by ;), e.g. RECOVER_DIRS=C:\Users\you\Pictures
 // (Files named only by a GUID carry no scene information and cannot be mapped.)
+// The copy goes through long_images.tmp/ and is renamed into place, so an upload that runs at the same moment never sees a half-written image.
 //
 //   node recover_images.js          (run inside flow-batch/; exit code is always 0)
-// Env: LONG_PROMPTS, LONG_CACHE (same as run_long.js), FLOW_ASPECT, RECOVER_DIRS, RECOVER_QUIET=1 (print only when something was rescued)
+// Env: LONG_PROMPTS, LONG_CACHE (same as run_long.js), FLOW_ASPECT, RECOVER_DIRS, RECOVER_QUIET=1 (print only when something was rescued),
+//      RECOVER_ONLY = folders (relative to flow-batch/ or full paths, separated by ;) to look in INSTEAD of the whole tree (fast mode of
+//      image_sidecar.js: "downloads;home/Downloads"), RECOVER_MIN_AGE_MS (default 20000; the fast mode uses 3000).
 const fs = require("fs");
 const path = require("path");
 
 const ROOT = __dirname;
 const PROMPTS = path.resolve(ROOT, process.env.LONG_PROMPTS || "long/long_flow.json");
 const CACHE = path.resolve(ROOT, process.env.LONG_CACHE || "long_images");
+const TMP = CACHE + ".tmp";
 const ASPECT = String(process.env.FLOW_ASPECT || "landscape").toLowerCase();
 const QUIET = process.env.RECOVER_QUIET === "1";
-const MIN_AGE_MS = 20000;
-const SKIP = new Set(["node_modules", "pw-browsers", "tools", "chrome-profile", "profile", "session", "extension", "appdata", ".git", "long_images", "cache", "code cache", "gpucache"]);
+const MIN_AGE_MS = Math.max(0, parseInt(process.env.RECOVER_MIN_AGE_MS || "20000", 10) || 0);
+const SKIP = new Set(["node_modules", "pw-browsers", "tools", "chrome-profile", "profile", "session", "extension", "appdata", ".git", "long_images", "long_images.tmp", "cache", "code cache", "gpucache"]);
 const IMG = /\.(png|jpe?g|webp)$/i;
 const info = (...a) => { if (!QUIET) console.log("[recover]", ...a); };
 const say = (...a) => console.log("[recover]", ...a);
@@ -83,17 +88,20 @@ function dims(b) {
   } catch (e) {}
   return null;
 }
+// Wanted shape: landscape = 16:9, portrait = 9:16 (both +-6 %). A wrong-ratio image of the same orientation (4:3, 3:2) is NOT taken.
 function orientationOk(file) {
   const d = dims(fs.readFileSync(file));
   if (!d || !d.w || !d.h) return true; // cannot tell: do not throw a good image away
-  if (ASPECT === "portrait") return d.h > d.w;
-  if (ASPECT === "landscape") return d.w > d.h;
+  const r = d.w / d.h;
+  if (/portrait|9:16/.test(ASPECT)) return Math.abs(r / (9 / 16) - 1) <= 0.06;
+  if (/landscape|16:9/.test(ASPECT)) return Math.abs(r / (16 / 9) - 1) <= 0.06;
   return true;
 }
 
 let realHome = "";
 try { realHome = require("os").userInfo().homedir; } catch (e) {} // the real user folder (the workflow step sets HOME to flow-batch/home)
-const roots = [ROOT].concat(realHome ? [path.join(realHome, "Downloads")] : []).concat(String(process.env.RECOVER_DIRS || "").split(";").map((s) => s.trim()).filter(Boolean));
+const only = String(process.env.RECOVER_ONLY || "").split(";").map((s) => s.trim()).filter(Boolean).map((s) => path.resolve(ROOT, s));
+const roots = only.length ? only : [ROOT].concat(realHome ? [path.join(realHome, "Downloads")] : []).concat(String(process.env.RECOVER_DIRS || "").split(";").map((s) => s.trim()).filter(Boolean));
 const files = [];
 for (const r of roots) walk(r, 0, files);
 
@@ -104,17 +112,26 @@ const pnList = prompts.map(norm);
 function resolve(stem) {
   const m = /\[s(\d{1,3})\]/i.exec(stem);
   const rest = m ? stem.slice(m.index + m[0].length) : stem.replace(/^\d{1,4}[\s._-]+/, "");
-  const dn = norm(rest);
-  if (m) {
-    const tag = parseInt(m[1], 10);
-    const idx = byTag.size ? (byTag.get(tag) || 0) : (tag >= 1 && tag <= N ? tag : 0);
-    if (idx && dn.length >= 6 && pnList[idx - 1].startsWith(dn.slice(0, 20))) return { idx, how: "tag" };
+  const full = norm(rest);
+  // The extension adds "_2", "_3" ... to the name when one prompt gives several images ("..._musi_2.jpg"), so the name is tried as it is
+  // AND without those trailing digits (a prompt that really has digits there still matches the first way).
+  const variants = [full];
+  const cut = full.replace(/\d{1,2}$/, "");
+  if (cut !== full) variants.push(cut);
+  for (const dn of variants) {
+    if (m) {
+      const tag = parseInt(m[1], 10);
+      const idx = byTag.size ? (byTag.get(tag) || 0) : (tag >= 1 && tag <= N ? tag : 0);
+      if (idx && dn.length >= 6 && pnList[idx - 1].startsWith(dn.slice(0, 20))) return { idx, how: "tag" };
+    }
   }
-  if (dn.length >= 14) {
-    const k = Math.min(dn.length, 24);
-    let hit = 0, cnt = 0;
-    for (let i = 0; i < N && cnt < 2; i++) if (pnList[i].length >= 14 && pnList[i].slice(0, k) === dn.slice(0, k)) { hit = i + 1; cnt++; }
-    if (cnt === 1) return { idx: hit, how: "text" };
+  for (const dn of variants) {
+    if (dn.length >= 14) {
+      const k = Math.min(dn.length, 24);
+      let hit = 0, cnt = 0;
+      for (let i = 0; i < N && cnt < 2; i++) if (pnList[i].length >= 14 && pnList[i].slice(0, k) === dn.slice(0, k)) { hit = i + 1; cnt++; }
+      if (cnt === 1) return { idx: hit, how: "text" };
+    }
   }
   return null;
 }
@@ -139,8 +156,15 @@ for (const [idx, list] of [...cands.entries()].sort((a, b) => a[0] - b[0])) {
   for (const c of list) {
     if (!orientationOk(c.f)) continue;
     const ext = path.extname(c.f).toLowerCase().replace("jpeg", "jpg");
-    try { fs.copyFileSync(c.f, path.join(CACHE, "scene_" + pad(idx) + ext)); got.push(idx); say("scene " + pad(idx) + " rescued (" + c.how + ") from " + (c.f.indexOf(ROOT) === 0 ? path.relative(ROOT, c.f) : c.f)); break; }
-    catch (e) { say("::warning::could not copy " + c.f + ": " + String(e && e.message).slice(0, 100)); }
+    try {
+      fs.mkdirSync(TMP, { recursive: true });
+      const tmp = path.join(TMP, "scene_" + pad(idx) + ext);
+      fs.copyFileSync(c.f, tmp);
+      fs.renameSync(tmp, path.join(CACHE, "scene_" + pad(idx) + ext));
+      got.push(idx);
+      say("scene " + pad(idx) + " rescued (" + c.how + ") from " + (c.f.indexOf(ROOT) === 0 ? path.relative(ROOT, c.f) : c.f));
+      break;
+    } catch (e) { say("::warning::could not copy " + c.f + ": " + String(e && e.message).slice(0, 100)); }
   }
 }
 if (got.length) say("rescued " + got.length + " image(s) into " + path.relative(ROOT, CACHE) + ": scenes " + got.join(","));
