@@ -15,10 +15,12 @@
 //      (the workflow default is 15). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 4)
 //      and FLOW_LONG_PAUSE_MAX (default 8) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
 //      budget could not fit it plus another batch. FLOW_LONG_PAUSE_MIN=0 switches the pause off.
-//   7. NO IMAGE WAITS FOR THE END: image_sidecar.js runs next to the Flow run. Every ~45 s it copies new finished images from downloads/ into
-//      long_images/ (recover_images.js) and uploads long_images/ to Google Drive when it changed - also while Flow is blocked or waiting
-//      between retries. After every batch (the start of every pause) the same is done once more. Before downloads/ is wiped for the next
-//      session, and once at the start of the run, leftovers of failed / cancelled sessions are rescued too. Nothing is deleted. The
+//   7. NO IMAGE WAITS FOR THE END, AND NOTHING WAITS FOR THE UPLOAD: image_sidecar.js runs as its own process next to the Flow run. Every 5 s it
+//      copies each new finished image from downloads/ into long_images/ (recover_images.js, fast mode), and every ~45 s it uploads
+//      long_images/ to Google Drive in a separate background process when it changed - also while Flow is blocked or waiting between
+//      retries. Saving and uploading run at the same time as the generation, so an upload never slows the images down. After every batch only
+//      a quick local save is done here (no upload: the background uploader is already doing it during the pause). Before downloads/ is wiped
+//      for the next session, and once at the start of the run, leftovers of failed / cancelled sessions are rescued too. Nothing is deleted. The
 //      workflow's final upload step still does the checked copy that allows the laptop files to be deleted. FLOW_SIDECAR=off switches the
 //      background uploader off.
 //   8. The Flow warm-up (2-3 throwaway images) runs only in the FIRST batch of this process; later batches skip it. Set
@@ -105,17 +107,9 @@ const SLEEP_TO = [
 const UPLOAD_TO = [
   'globalThis.__laptopFresh = blocked || !list.some((p) => have(p)); // the next batch loads Flow again only after a block or a batch without images',
   '  console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));',
-  '  // laptop: rescue every finished image, then copy what exists so far to Google Drive after EVERY batch (nothing is deleted here;',
-  '  // the workflow does the checked final copy). The background uploader does the same every ~45 s.',
-  '  try {',
-  '    cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" });',
-  '    const dsub = process.env.LONG_DRIVE_SUB || "";',
-  '    if (dsub && (process.env.RCLONE_CONF || "").trim() && fs.existsSync(CACHE) && fs.readdirSync(CACHE).length) {',
-  '      console.log("Uploading the images made so far to Google Drive (" + dsub + ")");',
-  '      const up = cp.spawnSync(process.execPath, ["drive_upload.js", dsub], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { UPLOAD_SRC: CACHE, UPLOAD_QUICK: "1", GITHUB_OUTPUT: "" }) });',
-  '      console.log(up.status === 0 ? "Drive copy after this batch: done" : "::warning::Drive upload after this batch was not done (the background uploader and the final upload step try again)");',
-  '    }',
-  '  } catch (e) { console.log("::warning::Drive upload after the batch failed to run: " + String(e && e.message).slice(0, 160)); }'
+  '  // laptop: save every finished image right now (local, takes a moment). The upload to Google Drive is NOT done here: image_sidecar.js',
+  '  // uploads in the background every ~45 s (also during the pause that follows), so nothing waits for the upload.',
+  '  try { cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" }); } catch (e) { console.log("::warning::image rescue after the batch failed to run: " + String(e && e.message).slice(0, 160)); }'
 ].join("\n");
 
 const PAUSE_TO = [
@@ -127,7 +121,7 @@ const PAUSE_TO = [
   '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
   '        if (leftB < (pauseS + 12 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for the pause and another batch - stopping here (the images made so far are kept)"); break; }',
-  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome and the Flow tab stay open, the images made so far are already on Drive.");',
+  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome and the Flow tab stay open, the images made so far are being uploaded to Drive in the background.");',
   '        sleepSec(pauseS);',
   '      }',
   '    }'
@@ -145,7 +139,7 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "live mode + warm-up only in the first batch + same Flow tab", from: "FLOW_BLOCK_RETRIES: String(INSESSION) };", to: 'FLOW_BLOCK_RETRIES: String(INSESSION), FLOW_LAUNCH: "live", FLOW_COOLDOWN_IMAGES: laptopWarmup(), FLOW_KEEP_FLOW_TAB: "1", FLOW_REUSE_FLOW_TAB: laptopReuse(), FLOW_HISTORY: (laptopReuse() === "1" ? "off" : (process.env.FLOW_HISTORY || "")) };' },
   { name: "no pkill", from: 'try { cp.spawnSync("pkill", ["-f", "chrom"]); } catch (e) {}', to: "// laptop: the signed-in Chrome stays open between batches" },
   { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
-  { name: "upload after every batch", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
+  { name: "save after every batch (upload is the background uploader's job)", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
   { name: "pause between batches", from: "runChunk(passNo, ci, miss.slice(i, i + CHUNK));", to: PAUSE_TO },
   { name: "random wait before an extra attempt after a block", from: "const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];", to: "const w = __blockWaitSec();" },
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
@@ -162,7 +156,7 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), images rescued + uploaded to Drive every ~45 s and after every batch)");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), every image saved within ~5 s and uploaded to Drive in the background every ~45 s)");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
