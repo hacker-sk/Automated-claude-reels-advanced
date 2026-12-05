@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
-"""NVIDIA image provider for the Hindi renderer. Main model: Qwen-Image (qwen/qwen-image). Second NVIDIA model: FLUX 3 Image Klein.
+"""NVIDIA image provider for the Hindi renderer. Main model: Qwen-Image, NIM nvcr.io/nim/qwen/qwen-image:1.0.2-variant
+(catalogue model qwen/qwen-image). Second NVIDIA model: FLUX 3 Image Klein.
 
 run_hindi.py calls install(render_hindi), which registers the provider name 'nvidia' in render_hindi.PROVIDERS. It is used only
 when the image order (HINDI_IMAGE_ORDER, set from IMAGE_PROVIDER_ORDER by pipeline/run_shorts.py) names it, e.g.
 'nvidia,cloudflare,pollinations,hfspace'. render_hindi.py itself is unchanged.
+
+Qwen-Image NIM path:
+  QWEN_NIM = 'nvcr.io/nim/qwen/qwen-image:1.0.2-variant' (override with NVIDIA_QWEN_NIM). The path is the downloadable NIM container;
+  its model part (qwen/qwen-image) is also the NVIDIA API catalogue model, so the hosted address is built from it:
+  https://ai.api.nvidia.com/v1/genai/qwen/qwen-image. A GitHub runner has no GPU and cannot run the container itself; to use the
+  container on your own GPU machine, run it there (docker run ... nvcr.io/nim/qwen/qwen-image:1.0.2-variant, optionally with
+  -e NIM_MODEL_VERSION=qwen-image or qwen-image-2512) and set NVIDIA_IMAGE_URL=http://<host>:8000/v1/infer; no key is needed then.
 
 Environment:
   NVIDIA_API_KEY, NVIDIA_API_KEY_2 ... _6   keys from build.nvidia.com (nvapi-...). A key that is refused or out of credits
                                             (HTTP 401/402/403) is skipped for that model for the rest of the run.
   NVIDIA_IMAGE_MODEL    optional. 'qwen-image' (default) or 'flux-3-image-klein'.
   NVIDIA_FALLBACK_MODEL optional. The second NVIDIA model, default 'flux-3-image-klein'. Set it to 'none' to use only one model.
-  NVIDIA_IMAGE_URL      optional. Self-hosted NIM address for the MAIN model (e.g. http://my-gpu-host:8000/v1/infer); no key is needed then.
+  NVIDIA_QWEN_NIM       optional. The Qwen-Image NIM path, default nvcr.io/nim/qwen/qwen-image:1.0.2-variant.
+  NVIDIA_IMAGE_URL      optional. Self-hosted NIM address for the MAIN model (e.g. http://my-gpu-host:8000/v1/infer).
   NVIDIA_QWEN_STEPS     optional, default 30 (Qwen-Image only).
+  NVIDIA_QWEN_CFG       optional, default 4.0 (Qwen-Image guidance scale; higher follows the detailed prompt more strictly).
+  NVIDIA_QWEN_NEGATIVE  optional, replaces NEGATIVE below (Qwen-Image only).
   NVIDIA_IMAGE_STEPS    optional, default 16 (FLUX 3 Image Klein only, the distilled checkpoint's own setting).
   NVIDIA_RPM            optional, the hosted limit in requests per minute PER KEY (default 40).
   NVIDIA_RPM_MARGIN     optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
 
-Hosted addresses (build.nvidia.com):
-  qwen-image          https://ai.api.nvidia.com/v1/genai/qwen/qwen-image
-  flux-3-image-klein  https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein
-The Qwen-Image request shape could not be tested when this was written, so it is sent in a short ladder: the full body first
-(prompt, width, height, steps, seed), then simpler bodies, then the model's native size. The first shape the API accepts is
-remembered for the rest of the run. If the Qwen endpoint is refused or missing, the second model takes over.
+Request shapes: the Qwen-Image body is sent in a short ladder, richest first: prompt + size + steps + seed + cfg_scale +
+negative_prompt, then simpler bodies, then the model's native size. The first shape the API accepts is remembered for the rest of the
+run. If the Qwen endpoint is refused or missing, the second model takes over. The negative prompt keeps letters, watermarks and blur
+out of the picture, so the image_prompt itself never needs negative words (which can make a model draw the thing).
 
 Prompt length: prompts are sent as written, with no style or length rule. Only a safety ceiling of MAX_PROMPT characters (8000, the
 same number as MAX_PROMPT in pipeline/package.py) cuts a runaway prompt.
@@ -31,7 +40,7 @@ Content filter handling (NVIDIA answers CONTENT_FILTERED when it blocks a prompt
   2. the same two forms go to the second NVIDIA model;
   3. when every try is blocked, the scene is handed to the Cloudflare provider from inside this provider. The renderer therefore
      never sees a failure and keeps NVIDIA switched on for the other scenes (it switches a provider off for the whole run after
-     6 failures, which is what happened to scenes 7 to 12 in the earlier run). The log line says which scenes were handed over.
+     6 failures). The log line says which scenes were handed over.
 Black pictures are treated as blocked too.
 
 Rate limit handling (40 requests per minute per key):
@@ -57,15 +66,34 @@ from collections import deque
 import requests
 from PIL import Image
 
-QWEN_URL = 'https://ai.api.nvidia.com/v1/genai/qwen/qwen-image'
+QWEN_NIM = 'nvcr.io/nim/qwen/qwen-image:1.0.2-variant'
 FLUX_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein'
-HOSTED = {'qwen-image': QWEN_URL, 'flux-3-image-klein': FLUX_URL}
 NAMES = {'qwen-image': 'Qwen-Image', 'flux-3-image-klein': 'FLUX 3 Image Klein'}
 STATUS_URL = 'https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/'
 MAX_PIXELS = 1062400
 MAX_TRIES = 8
 MAX_PROMPT = 8000   # safety ceiling only (a runaway prompt), not a style limit; same number as MAX_PROMPT in pipeline/package.py
-SOFT_STYLE = 'Simple pencil and ink storybook sketch on cream paper with a soft watercolor wash, round white-faced stick figures, square composition.'
+SOFT_STYLE = ('Hand-drawn pencil and ink storybook illustration on warm cream paper with soft watercolor washes, '
+              'round white-faced stick-figure characters, square composition.')
+NEGATIVE = ('text, letters, words, captions, watermark, signature, logo, blurry, low quality, jpeg artifacts, distorted anatomy, '
+            'extra limbs, photorealistic, 3d render, harsh neon colors, cluttered background')
+
+
+def _nim_path():
+    return (os.environ.get('NVIDIA_QWEN_NIM') or QWEN_NIM).strip()
+
+
+def hosted_from_nim(path):
+    """nvcr.io/nim/qwen/qwen-image:1.0.2-variant -> https://ai.api.nvidia.com/v1/genai/qwen/qwen-image (the catalogue model)."""
+    p = path.strip()
+    for head in ('https://', 'http://', 'nvcr.io/', 'nim/'):
+        if p.startswith(head):
+            p = p[len(head):]
+    p = p.split('@', 1)[0].split(':', 1)[0].strip('/')
+    return 'https://ai.api.nvidia.com/v1/genai/' + (p or 'qwen/qwen-image')
+
+
+HOSTED = {'qwen-image': hosted_from_nim(_nim_path()), 'flux-3-image-klein': FLUX_URL}
 
 _lock = threading.Lock()
 _dead = set()      # (model, key label) pairs that were refused or are out of credits
@@ -97,6 +125,13 @@ def api_keys():
 def _int_env(name, default):
     try:
         return int(float(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
+def _float_env(name, default):
+    try:
+        return float(os.environ.get(name) or default)
     except ValueError:
         return default
 
@@ -230,7 +265,11 @@ def _shapes(model, prompt, w, h, seed, gw, gh):
         return [dict(base, steps=_int_env('NVIDIA_IMAGE_STEPS', 16)), base]
     nw, nh = native_size(gw, gh)
     steps = _int_env('NVIDIA_QWEN_STEPS', 30)
-    return [dict(base, steps=steps, seed=seed), dict(base, seed=seed), base,
+    cfg = _float_env('NVIDIA_QWEN_CFG', 4.0)
+    neg = (os.environ.get('NVIDIA_QWEN_NEGATIVE') or NEGATIVE).strip()
+    rich = dict(base, steps=steps, seed=seed, cfg_scale=cfg, negative_prompt=neg)
+    return [rich, dict(base, steps=steps, seed=seed, cfg_scale=cfg), dict(base, steps=steps, seed=seed), dict(base, seed=seed), base,
+            {'prompt': p, 'width': nw, 'height': nh, 'steps': steps, 'cfg_scale': cfg, 'negative_prompt': neg},
             {'prompt': p, 'width': nw, 'height': nh, 'steps': steps}, {'prompt': p, 'width': nw, 'height': nh}, {'prompt': p}]
 
 
@@ -363,5 +402,6 @@ def install(rh):
     primary = _primary()
     fb = _fallback(primary)
     url = (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
-    log('provider "nvidia" installed (' + NAMES[primary] + (', ' + NAMES[fb] + ' as the second model' if fb else '') + ', ' +
+    log('provider "nvidia" installed (' + NAMES[primary] + (' from NIM ' + _nim_path() + ' -> ' + _url_for(primary) if primary == 'qwen-image' else '') +
+        (', ' + NAMES[fb] + ' as the second model' if fb else '') + ', ' +
         ('self-hosted NIM' if url else 'hosted API') + ', ' + str(len(api_keys())) + ' key(s), ' + str(_cap()) + ' requests per minute per key)')

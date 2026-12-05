@@ -7,7 +7,7 @@ The package carries everything the renderer needs, so no topic, script or image-
   "title": "...", "description": "...", "mood": "emotional",          (mood: motivational|emotional|neutral; the older inspiring|mysterious|dramatic|upbeat|calm still work)
   "hashtags": ["..."], "tags": ["..."],                              (optional, same handling as the script step)
   "hook": "opening line shown above the picture"  or  {"line": "...", "focus": "..."},   (optional, default = script opening)
-  "art_style": "short name of the look, e.g. Pencil and Ink Storybook Sketch",
+  "art_style": "short name of the look, e.g. Rich Pencil and Ink Watercolor Storybook",
                                                                      (optional, only a label passed to the renderer for its fallback image providers; default "illustration".
                                                                       It does not add any style wording: the style prefix must be written inside every image_prompt)
   "voice_style": "delivery style for this script",                    (optional, written for every script; sent after the Iapetus voice description; default style when empty)
@@ -23,48 +23,50 @@ SCENES. Cut often: one scene per sentence or clause, a new picture about every 2
 80 second story has 25 to 35 scenes. Never fewer than about 4 spoken words in a scene (the renderer holds a picture at least 0.8 s).
 Long sentences are split at a comma or at a quote.
 
-IMAGE PROMPTS (written for the NVIDIA catalog image models; the main provider is Qwen-Image through pipeline/nvidia_image.py, with
-FLUX 3 Image Klein as the second NVIDIA model and Cloudflare behind them). Every image_prompt is used exactly as written. Nothing is
-added to it: no style text, no character notes, no other scene. The image model sees ONE prompt at a time and has no memory, so each
-prompt must carry everything its own picture needs. There are no other spec files: this docstring and the _instructions key of
-jobs/package.json are the whole spec.
-  - NO word limit and NO limit on colors. MAX_PROMPT below is only a safety ceiling for a runaway prompt.
+IMAGE PROMPTS (written for the NVIDIA catalog image models; the main provider is Qwen-Image, NIM nvcr.io/nim/qwen/qwen-image:1.0.2-variant,
+hosted catalogue model qwen/qwen-image, through pipeline/nvidia_image.py, with FLUX 3 Image Klein as the second NVIDIA model and
+Cloudflare behind them). Every image_prompt is used exactly as written. Nothing is added to it: no style text, no character notes, no
+other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must carry everything its own picture needs.
+Qwen-Image follows long, specific prompts closely, so detail is rewarded. The provider sends its own negative prompt (text, watermark,
+blur, extra limbs, photorealistic), so a prompt never needs negative words. There are no other spec files: this docstring and the
+_instructions key of jobs/package.json are the whole spec.
+  - NO word cap and NO color cap. Write as much specific detail as the picture needs (typically 100 to 200 words). MAX_PROMPT below is
+    only a safety ceiling for a runaway prompt.
   - PICTURE SHAPE: the reel shows the picture as a SQUARE on a black background with the captions under it, so the renderer asks the image
-    model for 1:1 (1024 x 1024; the older portrait layout asks for 720 x 1280). Write square 1:1 composition with the subject centered.
-    Never write landscape, wide, 16:9, panoramic or tall vertical wording.
+    model for 1:1. Write square 1:1 composition with the subject centered. Never landscape, wide, 16:9, panoramic or tall vertical wording.
   - STYLE PREFIX (mandatory): every image_prompt begins word for word with:
-    "Hand-drawn pencil and ink storybook sketch on warm cream paper, loose thin black linework with light crosshatch shading, soft
-    watercolor wash in muted ochre, saffron, olive green and dusty blue, simple round white-faced stick-figure characters with thin limbs,
-    dot eyes and gentle expressive faces, uncluttered scene, square 1:1 composition with the main subject centered."
+    "Richly detailed hand-drawn storybook illustration in pencil and ink on warm textured cream paper, confident black ink outlines with
+    delicate crosshatch shading, layered watercolor washes in warm ochre, saffron, olive green, dusty blue and soft rose, round
+    white-faced stick-figure characters with thin expressive limbs, dot eyes and clear emotional faces, one strong focal point, gentle
+    depth with a soft painted background, square 1:1 composition with the main subject centered."
     The prefix is ONE sentence with no '. ' inside it: pipeline/nvidia_image.py splits the prompt at the first '. ' to build a shorter
     style form when NVIDIA blocks a prompt. No hex codes, no 'naive', 'flat' or 'unshaded' wording.
-  - FORMULA: prefix + one to three plain sentences: who or what is in the picture, what they do, where, the light and the colors.
-  - LOOK: loose pencil and ink storybook sketch on cream paper, light crosshatching, soft watercolor washes, round white-faced stick figures
-    with thin limbs and simple dot eyes, expressive faces, simple readable backgrounds (village lane, forest path, park bench, school gate).
-    Stick figures only, never realistic people.
+  - DETAILED FORMULA: prefix + 3 to 6 plain sentences in this order: (1) framing: shot type and angle (extreme close-up, close portrait,
+    medium, wide establishing, low angle, view from behind a shoulder); (2) subject: the focal point, using the exact character bible
+    description; (3) action and emotion: pose, gesture, hands, eyes, eyebrows, mouth; (4) setting: foreground, midground and background
+    with concrete objects; (5) light and color: time of day, light direction, warm versus cool areas, dominant colors; (6) mood in a phrase.
   - Describe only what IS visible, in positive words. No negative phrasing ("no X", "not", "without X" can make the model draw X). No
     words, letters, signs, labels or numbers in the picture: the renderer adds the captions.
-  - NVIDIA FILTER. In the earlier run log all 6 prompts that FLUX tried were blocked (CONTENT_FILTERED), including a harmless scale-and-lamp
-    picture, so the trigger was shared by every prompt (the old prefix, or the pale images it produced) and not one risky word; this could
-    not be tested offline. After 6 failures render_hindi.py switches a provider off for the whole run, so the remaining scenes never reached
-    NVIDIA. pipeline/nvidia_image.py now retries a blocked prompt in a shorter style form, then on the second NVIDIA model, then hands the
-    scene to Cloudflare from inside the provider, so NVIDIA stays on for the other scenes.
+  - INSTAGRAM REACH: scene 1 stops the scroll (one bold emotional focal point, strong warm versus cool contrast). Vary framing from cut to
+    cut. Faces show clear emotion. Backgrounds rich but soft so the subject reads instantly at phone size. Climax scenes get dramatic light
+    and motion lines; lesson scenes get calm, warm, hopeful light; the last scene is warm and inviting to share.
+  - NVIDIA FILTER. A blocked prompt is retried in a shorter style form, then on the second NVIDIA model, then handed to Cloudflare from
+    inside the provider, so NVIDIA stays on for the other scenes (render_hindi.py switches a provider off after 6 failures).
   - Words that can trip the filter, never use them in an image_prompt: bare, naked, dead, death, die, kill, blood, skeleton, corpse, grave,
     weapon, sword, gun, knife, attack, fight, war, collide, burst, explode, devour, eat, terrified, horror, scream, torture, bully, cult,
     drug, alcohol, poison, suicide; any caste, religion, community, guru or deity word (Brahmin, mantra, god); any real person, brand or
     app name; any child in a harmful or humiliating situation. The spoken narration is not filtered and may keep its words.
-  - Safe swaps: skeleton = pale ivory bone shapes in an outline like a museum fossil sketch; death or loss = rolled scrolls and empty sandals
-    resting quietly in soft mist with paw prints leading away; danger or fear = wide round eyes, raised hands, small sweat drops; anger or
-    conflict = two stick figures facing each other with stern eyebrows and crossed arms; mockery = laughter lines and pointing hands; magic
-    or mantra = ribbons of golden light around raised hands; sadness = a wilted flower in a clay pot under one small grey raincloud;
-    anxiety = tangled yarn around a stick-figure head; burnout = a battery with one tiny red bar beside a melted candle; lion roar = an open
-    mouth with curved sound-wave arcs and birds flying out of the trees.
-  - If NVIDIA cannot make a scene, Cloudflare and the other fallbacks make it from the same prompt (they read mainly the first part), so the
-    subject comes straight after the prefix.
-CONSISTENCY. The fixed prefix keeps the style of the whole video the same. A recurring character or object keeps one short fixed description
-(for example a smaller stick-figure friend in an olive-green shirt), repeated in the same words in every prompt that shows it. A prompt cannot
-refer to another image or to the script (the model has no memory), so restate the traits instead. Neighbouring prompts differ in subject,
-framing and composition unless the story needs the same.
+  - Safe swaps: skeleton = a lion-shaped outline of pale ivory bone pieces like a museum fossil sketch; death or loss = rolled scrolls and
+    empty sandals resting quietly in soft mist with paw prints leading away; danger or fear = wide round eyes, raised hands, small sweat
+    drops; anger = stern eyebrows and crossed arms; mockery = laughter lines and pointing hands; magic or mantra = ribbons of golden light
+    around raised hands; sadness = a wilted flower in a clay pot under one small grey raincloud; anxiety = tangled yarn around a head;
+    lion roar = an open mouth with curved sound-wave arcs and birds flying out of the trees.
+  - If NVIDIA cannot make a scene, Cloudflare and the other fallbacks make it from the same prompt (they read mainly the first part).
+CONSISTENCY. Before writing prompts, write a _character_bible key in the package (ignored by the renderer): one fixed description for every
+recurring character, animal, object and place, each with one distinctive visual marker (border color, spectacles, beard, kurta color, bag).
+Paste that description WORD FOR WORD into every prompt that shows it; never shorten it and never write 'the same man' or 'as before' (the
+model has no memory). The fixed prefix keeps the style the same; keep one palette family and a logical time of day across the story.
+Neighbouring prompts differ in framing and composition unless the story needs the same.
 
 The mood picks the background music (only when bgm is true): one random song named <mood>_NN or neutral_NN in music_hindi/ (see music_picker.py).
 
