@@ -23,6 +23,11 @@
 //  13. wait-online        : every flow.goto(...) first waits until the internet works (DNS lookup of flow.google.com, up to 30 min) and is
 //                           repeated when the page load fails because of the network. A network outage is no longer counted as a failed
 //                           block retry. FLOW_NET_GATE=off switches this off.
+//  14. warmup-flow-done   : a warm-up generation also counts as finished when Flow itself shows all its new images (x1-x4) but the
+//                           extension still says GENERATING (seen with Nano Banana Pro x4: the 4 images were in Flow, the extension never
+//                           reported them, the 3 min wait ran out and the warm-up was marked "did not finish"). The extension's queue is
+//                           then stopped and its page reopened, so it is not left busy for the next generation or the real batch. The
+//                           longest wait for ONE warm-up generation is 5 min instead of 3.
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -113,6 +118,69 @@ const patches = [
       "      await resetUi();",
       "    } catch (e) { console.log(\"Warm-up recovery step failed:\", String(e && e.message).slice(0, 160)); }",
       "  }"
+    ])
+  },
+  // These "warmup-flow-done" patches must stay AFTER "warmup-fail-detect (check)": that one anchors on the BLOCK_RE line followed by the
+  // 8 s wait, and the "(check)" patch below adds its lines right behind the BLOCK_RE line.
+  {
+    name: "warmup-flow-done (wait cap)",
+    from: "const COOL_WAIT_MS = 3 * 60000;",
+    to: "const COOL_WAIT_MS = 5 * 60000;"
+  },
+  {
+    name: "warmup-flow-done (start)",
+    from: "  async function cooldownWait(expected, list, ignoreText, maxMs) {",
+    to: J([
+      "  async function cooldownWait(expected, list, ignoreText, maxMs, wantImgs) {",
+      "    // Loaded picture tiles in the Flow page (icons and avatars are too small to count). -1 = could not be read.",
+      "    const imgCount = () => flow.evaluate(() => [...document.images].filter((i) => i.complete && i.naturalWidth >= 256 && i.getBoundingClientRect().width >= 120).length).catch(() => -1);",
+      "    const imgBase = wantImgs ? await imgCount() : -1;",
+      "    let imgSince = 0;"
+    ])
+  },
+  {
+    name: "warmup-flow-done (check)",
+    from: "      if (BLOCK_RE.test(ftxt)) return { finished: false, blocked: true };",
+    to: J([
+      "      if (BLOCK_RE.test(ftxt)) return { finished: false, blocked: true };",
+      "      if (imgBase >= 0) {",
+      "        // All new images are in Flow for 30 s and the extension still has not reported them: its status is stuck, Flow is done.",
+      "        const imgNow = await imgCount();",
+      "        if (imgNow >= 0 && imgNow - imgBase >= wantImgs) {",
+      "          if (!imgSince) imgSince = Date.now();",
+      "          else if (Date.now() - imgSince > 30000) {",
+      "            console.log(\"::notice::Warm-up: Flow shows all \" + wantImgs + \" new image(s) but the extension still says it is generating - counting this warm-up generation as finished\");",
+      "            return { finished: true, blocked: false, stuck: true };",
+      "          }",
+      "        } else imgSince = 0;",
+      "      }"
+    ])
+  },
+  {
+    name: "warmup-flow-done (call)",
+    from: "const w = await cooldownWait(1, [list[g - 1]], before, COOL_WAIT_MS);",
+    to: "const w = await cooldownWait(1, [list[g - 1]], before, COOL_WAIT_MS, ok.pick.count);"
+  },
+  {
+    name: "warmup-flow-done (remember)",
+    from: "        if (!w.finished) allFinished = false;",
+    to: J([
+      "        if (!w.finished) allFinished = false;",
+      "        if (w.stuck) out.stuck = true;"
+    ])
+  },
+  {
+    name: "warmup-flow-done (fresh extension page)",
+    from: "        if (g < total && !w.blocked) await flow.waitForTimeout(4000 + Math.floor(Math.random() * 8000));",
+    to: J([
+      "        if (w.stuck) {",
+      "          console.log(\"Warm-up \" + g + \"/\" + total + \": stopping the extension's queue and opening a fresh extension page (it kept saying GENERATING)\");",
+      "          try {",
+      "            if (typeof stopExtensionQueue === \"function\") await stopExtensionQueue();",
+      "            await resetUi();",
+      "          } catch (e) { console.log(\"Warm-up: fresh extension page failed:\", String(e && e.message).slice(0, 120)); }",
+      "        }",
+      "        if (g < total && !w.blocked) await flow.waitForTimeout(4000 + Math.floor(Math.random() * 8000));"
     ])
   },
   {
