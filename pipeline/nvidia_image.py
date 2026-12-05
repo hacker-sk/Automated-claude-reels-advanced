@@ -15,6 +15,9 @@ Environment:
   NVIDIA_RPM           optional, the hosted limit in requests per minute PER KEY (default 40).
   NVIDIA_RPM_MARGIN    optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
 
+Prompt length: prompts are sent as written, with no style or length rule. Only a safety ceiling of MAX_PROMPT characters (8000, the
+same number as MAX_PROMPT in pipeline/package.py) cuts a runaway prompt.
+
 Rate limit handling (40 requests per minute per key):
   - A rolling 60 second window per key. Up to (RPM - margin) requests go out at once with no waiting, so a normal short (about 5 to 20
     scenes) is never slowed down. Only when a key's window is full does the next request wait for the oldest slot to expire.
@@ -43,6 +46,7 @@ HOSTED_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-
 STATUS_URL = 'https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/'
 MAX_PIXELS = 1062400
 MAX_TRIES = 8
+MAX_PROMPT = 8000   # safety ceiling only (a runaway prompt), not a style limit; same number as MAX_PROMPT in pipeline/package.py
 
 _lock = threading.Lock()
 _dead = set()
@@ -174,7 +178,7 @@ def img_nvidia(prompt, **_):
         steps = int(os.environ.get('NVIDIA_IMAGE_STEPS') or 16)
     except ValueError:
         steps = 16
-    body = {'prompt': prompt[:3000], 'width': w, 'height': h, 'steps': steps}
+    body = {'prompt': prompt[:MAX_PROMPT], 'width': w, 'height': h, 'steps': steps}
     last = ''
     for attempt in range(MAX_TRIES):
         with _lock:
