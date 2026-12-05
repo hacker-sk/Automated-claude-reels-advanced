@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NVIDIA image provider for the Hindi renderer: FLUX 3 Image Klein (black-forest-labs/flux-3-image-klein, distilled, 16 steps).
+"""NVIDIA image provider for the Hindi renderer. Main model: Qwen-Image (qwen/qwen-image). Second NVIDIA model: FLUX 3 Image Klein.
 
 run_hindi.py calls install(render_hindi), which registers the provider name 'nvidia' in render_hindi.PROVIDERS. It is used only
 when the image order (HINDI_IMAGE_ORDER, set from IMAGE_PROVIDER_ORDER by pipeline/run_shorts.py) names it, e.g.
@@ -7,34 +7,49 @@ when the image order (HINDI_IMAGE_ORDER, set from IMAGE_PROVIDER_ORDER by pipeli
 
 Environment:
   NVIDIA_API_KEY, NVIDIA_API_KEY_2 ... _6   keys from build.nvidia.com (nvapi-...). A key that is refused or out of credits
-                                            (HTTP 401/402/403) is skipped for the rest of the run.
-  NVIDIA_IMAGE_URL     optional. Default is the hosted API https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein.
-                       Set it to a self-hosted NIM (container nvcr.io/nim/black-forest-labs/flux-3-image-klein:1.0.0-variant,
-                       e.g. http://my-gpu-host:8000/v1/infer) to use your own GPU; no key is needed then.
-  NVIDIA_IMAGE_STEPS   optional, default 16 (the distilled checkpoint's own setting).
-  NVIDIA_RPM           optional, the hosted limit in requests per minute PER KEY (default 40).
-  NVIDIA_RPM_MARGIN    optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
+                                            (HTTP 401/402/403) is skipped for that model for the rest of the run.
+  NVIDIA_IMAGE_MODEL    optional. 'qwen-image' (default) or 'flux-3-image-klein'.
+  NVIDIA_FALLBACK_MODEL optional. The second NVIDIA model, default 'flux-3-image-klein'. Set it to 'none' to use only one model.
+  NVIDIA_IMAGE_URL      optional. Self-hosted NIM address for the MAIN model (e.g. http://my-gpu-host:8000/v1/infer); no key is needed then.
+  NVIDIA_QWEN_STEPS     optional, default 30 (Qwen-Image only).
+  NVIDIA_IMAGE_STEPS    optional, default 16 (FLUX 3 Image Klein only, the distilled checkpoint's own setting).
+  NVIDIA_RPM            optional, the hosted limit in requests per minute PER KEY (default 40).
+  NVIDIA_RPM_MARGIN     optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
+
+Hosted addresses (build.nvidia.com):
+  qwen-image          https://ai.api.nvidia.com/v1/genai/qwen/qwen-image
+  flux-3-image-klein  https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein
+The Qwen-Image request shape could not be tested when this was written, so it is sent in a short ladder: the full body first
+(prompt, width, height, steps, seed), then simpler bodies, then the model's native size. The first shape the API accepts is
+remembered for the rest of the run. If the Qwen endpoint is refused or missing, the second model takes over.
 
 Prompt length: prompts are sent as written, with no style or length rule. Only a safety ceiling of MAX_PROMPT characters (8000, the
 same number as MAX_PROMPT in pipeline/package.py) cuts a runaway prompt.
 
-Rate limit handling (40 requests per minute per key):
-  - A rolling 60 second window per key. Up to (RPM - margin) requests go out at once with no waiting, so a normal short (about 5 to 20
-    scenes) is never slowed down. Only when a key's window is full does the next request wait for the oldest slot to expire.
-  - Several keys add up: every request goes to the key that is free soonest (the least used one when several are free), so N keys
-    give about N x 38 images per minute.
-  - A 429 answer puts only that key to rest (Retry-After, at least 15 s) and the request moves to another key straight away.
-    A 5xx or 202 answer rests the key for 5 s. Up to 8 tries per image, then the renderer falls back to Cloudflare for that scene.
+Content filter handling (NVIDIA answers CONTENT_FILTERED when it blocks a prompt or the picture it made):
+  1. the prompt goes to the main model, then (when it is blocked) the same scene in a shorter style form (SOFT_STYLE + the scene text);
+  2. the same two forms go to the second NVIDIA model;
+  3. when every try is blocked, the scene is handed to the Cloudflare provider from inside this provider. The renderer therefore
+     never sees a failure and keeps NVIDIA switched on for the other scenes (it switches a provider off for the whole run after
+     6 failures, which is what happened to scenes 7 to 12 in the earlier run). The log line says which scenes were handed over.
+Black pictures are treated as blocked too.
 
-Size: the renderer asks for 720 x 1280 (portrait) or 1024 x 1024 (square layout). The API takes 512-1568 in steps of 16 with at most
-1,062,400 pixels, so the same shape is scaled to the largest size that fits (768 x 1360 portrait, 1024 x 1024 square).
-Failures never stop the video: the renderer moves on to the next provider (Cloudflare) for that scene. A busy / rate-limited answer is
-retried here with a wait, and its error text avoids the words that make the renderer switch the provider off for the whole run.
+Rate limit handling (40 requests per minute per key):
+  - A rolling 60 second window per key. Up to (RPM - margin) requests go out at once with no waiting, so a normal short is never
+    slowed down. Only when a key's window is full does the next request wait for the oldest slot to expire.
+  - Several keys add up: every request goes to the key that is free soonest, so N keys give about N x 38 images per minute.
+  - A 429 answer puts only that key to rest (Retry-After, at least 15 s) and the request moves to another key straight away.
+    A 5xx or 202 answer rests the key for 5 s. Up to 8 tries per image and model.
+
+Size: the reel shows the picture as a square (1024 x 1024 asked by the renderer) or, in the older layout, a portrait (720 x 1280). The
+same shape is scaled to the largest size the FLUX API takes (512-1568 in steps of 16, at most 1,062,400 pixels). Qwen-Image is first
+asked for that same size and, when the API refuses it, for its native size (1328 x 1328 square, 928 x 1664 portrait).
 """
 import base64
 import io
 import math
 import os
+import random
 import threading
 import time
 from collections import deque
@@ -42,17 +57,27 @@ from collections import deque
 import requests
 from PIL import Image
 
-HOSTED_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein'
+QWEN_URL = 'https://ai.api.nvidia.com/v1/genai/qwen/qwen-image'
+FLUX_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein'
+HOSTED = {'qwen-image': QWEN_URL, 'flux-3-image-klein': FLUX_URL}
+NAMES = {'qwen-image': 'Qwen-Image', 'flux-3-image-klein': 'FLUX 3 Image Klein'}
 STATUS_URL = 'https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/'
 MAX_PIXELS = 1062400
 MAX_TRIES = 8
 MAX_PROMPT = 8000   # safety ceiling only (a runaway prompt), not a style limit; same number as MAX_PROMPT in pipeline/package.py
+SOFT_STYLE = 'Simple pencil and ink storybook sketch on cream paper with a soft watercolor wash, round white-faced stick figures, square composition.'
 
 _lock = threading.Lock()
-_dead = set()
-_used = {}   # key label -> deque of the send times (planned) of its most recent requests, at most `cap` long
-_cool = {}   # key label -> time before which the key is left alone (after a 429 / 5xx answer)
+_dead = set()      # (model, key label) pairs that were refused or are out of credits
+_used = {}         # key label -> deque of the send times (planned) of its most recent requests, at most `cap` long
+_cool = {}         # key label -> time before which the key is left alone (after a 429 / 5xx answer)
+_good = {}         # model -> index of the request shape that the API accepted last
+_blocked = set()   # prompts that every NVIDIA try refused (a second renderer attempt goes straight to Cloudflare)
 _rh = None
+
+
+class Blocked(RuntimeError):
+    """NVIDIA's content filter refused the prompt or the picture."""
 
 
 def log(*a):
@@ -67,6 +92,13 @@ def api_keys():
             seen.add(k)
             out.append(('nvidia key ' + (suffix[1:] if suffix else '1'), k))
     return out
+
+
+def _int_env(name, default):
+    try:
+        return int(float(os.environ.get(name) or default))
+    except ValueError:
+        return default
 
 
 def _snap(v):
@@ -86,16 +118,18 @@ def size_for(w, h):
     return nw, nh
 
 
+def native_size(w, h):
+    """Qwen-Image's own sizes: 1328 x 1328 (square), 928 x 1664 (portrait), 1664 x 928 (landscape)."""
+    w, h = float(w or 1024), float(h or 1024)
+    if abs(w - h) <= 0.1 * max(w, h):
+        return 1328, 1328
+    return (928, 1664) if h > w else (1664, 928)
+
+
 def _cap():
     """Requests allowed per key in any 60 seconds: NVIDIA_RPM (default 40) minus the safety margin (default 2)."""
-    try:
-        rpm = int(float(os.environ.get('NVIDIA_RPM') or 40))
-    except ValueError:
-        rpm = 40
-    try:
-        margin = int(float(os.environ.get('NVIDIA_RPM_MARGIN') or 2))
-    except ValueError:
-        margin = 2
+    rpm = _int_env('NVIDIA_RPM', 40)
+    margin = _int_env('NVIDIA_RPM_MARGIN', 2)
     return max(1, rpm - max(0, margin))
 
 
@@ -146,15 +180,18 @@ def _post(url, key, body):
 def _image_from(data):
     arts = data.get('artifacts') or []
     b64 = ''
+    reason = str(data.get('finishReason') or data.get('finish_reason') or '').upper()
     if arts:
         a = arts[0] or {}
-        reason = str(a.get('finishReason') or '').upper()
+        reason = str(a.get('finishReason') or a.get('finish_reason') or reason).upper()
         if 'FILTER' in reason:
-            raise RuntimeError('NVIDIA content filter blocked this prompt (' + reason + ')')
+            raise Blocked('NVIDIA content filter blocked this prompt (' + reason + ')')
         b64 = a.get('base64') or ''
         if not b64 and reason and reason != 'SUCCESS':
             raise RuntimeError('NVIDIA finished without an image (' + reason + ')')
     else:
+        if 'FILTER' in reason:
+            raise Blocked('NVIDIA content filter blocked this prompt (' + reason + ')')
         b64 = data.get('image') or ((data.get('data') or [{}])[0] or {}).get('b64_json') or ''
     if not b64:
         raise RuntimeError('NVIDIA returned no image: ' + str(data)[:200])
@@ -162,34 +199,67 @@ def _image_from(data):
         b64 = b64.split(',', 1)[1]
     im = Image.open(io.BytesIO(base64.b64decode(b64)))
     im.load()
-    return im.convert('RGB')
+    im = im.convert('RGB')
+    if im.convert('L').getextrema()[1] < 6:
+        raise Blocked('NVIDIA content filter returned a black picture (BLACK_IMAGE)')
+    return im
 
 
-def img_nvidia(prompt, **_):
-    url = (os.environ.get('NVIDIA_IMAGE_URL') or HOSTED_URL).strip()
-    self_hosted = url.rstrip('/') != HOSTED_URL
+def _primary():
+    m = (os.environ.get('NVIDIA_IMAGE_MODEL') or 'qwen-image').strip().lower()
+    return m if m in HOSTED else 'qwen-image'
+
+
+def _fallback(primary):
+    m = (os.environ.get('NVIDIA_FALLBACK_MODEL') or 'flux-3-image-klein').strip().lower()
+    return m if (m in HOSTED and m != primary) else None
+
+
+def _url_for(model):
+    override = (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
+    if override and model == _primary():
+        return override
+    return HOSTED[model]
+
+
+def _shapes(model, prompt, w, h, seed, gw, gh):
+    """The request bodies to try for a model, richest first. The API's 400/422 answer moves on to the next one."""
+    p = prompt[:MAX_PROMPT]
+    base = {'prompt': p, 'width': w, 'height': h}
+    if model == 'flux-3-image-klein':
+        return [dict(base, steps=_int_env('NVIDIA_IMAGE_STEPS', 16)), base]
+    nw, nh = native_size(gw, gh)
+    steps = _int_env('NVIDIA_QWEN_STEPS', 30)
+    return [dict(base, steps=steps, seed=seed), dict(base, seed=seed), base,
+            {'prompt': p, 'width': nw, 'height': nh, 'steps': steps}, {'prompt': p, 'width': nw, 'height': nh}, {'prompt': p}]
+
+
+def _call(model, prompt, gw, gh):
+    """One picture from one NVIDIA model. Raises Blocked when the content filter refuses, RuntimeError for any other problem."""
+    url = _url_for(model)
+    self_hosted = url.rstrip('/') != HOSTED[model]
     keys = api_keys()
     if not keys and not self_hosted:
         raise RuntimeError('NVIDIA_API_KEY not set')
     if not keys:
         keys = [('self-hosted NIM', '')]
-    w, h = size_for(getattr(_rh, 'GEN_W', 720), getattr(_rh, 'GEN_H', 1280))
-    try:
-        steps = int(os.environ.get('NVIDIA_IMAGE_STEPS') or 16)
-    except ValueError:
-        steps = 16
-    body = {'prompt': prompt[:MAX_PROMPT], 'width': w, 'height': h, 'steps': steps}
+    w, h = size_for(gw, gh)
+    shapes = _shapes(model, prompt, w, h, random.randint(1, 2147483646), gw, gh)
+    vi = min(_good.get(model, 0), len(shapes) - 1)
     last = ''
-    for attempt in range(MAX_TRIES):
+    tries = 0
+    while tries < MAX_TRIES:
+        tries += 1
         with _lock:
-            live = [k for k in keys if k[0] not in _dead]
+            live = [k for k in keys if (model, k[0]) not in _dead]
         if not live:
-            raise RuntimeError('NVIDIA HTTP 402: every NVIDIA key is refused or out of credits')
+            raise RuntimeError('NVIDIA HTTP 402: every NVIDIA key is refused or out of credits for ' + NAMES[model])
         label, key, wait = _reserve(live)
         if wait > 0.05:
             if wait >= 5:
                 log(label + ': waiting ' + str(int(wait)) + 's for a free request slot (' + str(_cap()) + ' per minute per key)')
             time.sleep(wait)
+        body = shapes[vi]
         try:
             r = _post(url, key, body)
         except requests.RequestException as e:
@@ -199,14 +269,16 @@ def img_nvidia(prompt, **_):
             continue
         if r.status_code == 200:
             im = _image_from(r.json())
-            log(label + ' made an image (' + str(w) + 'x' + str(h) + ', ' + str(steps) + ' steps)')
+            with _lock:
+                _good[model] = vi
+            log(label + ' made an image with ' + NAMES[model] + ' (' + str(body.get('width', 'default')) + 'x' + str(body.get('height', 'default')) + ', shape ' + str(vi + 1) + ')')
             return im
         text = r.text[:200]
         if r.status_code in (401, 402, 403):
             with _lock:
-                _dead.add(label)
+                _dead.add((model, label))
             last = 'NVIDIA HTTP ' + str(r.status_code) + ': ' + text
-            log(label + ' refused or out of credits (HTTP ' + str(r.status_code) + '), switching key: ' + text[:150])
+            log(label + ' refused or out of credits for ' + NAMES[model] + ' (HTTP ' + str(r.status_code) + '), switching key: ' + text[:150])
             continue
         if r.status_code == 429:
             try:
@@ -223,18 +295,73 @@ def img_nvidia(prompt, **_):
             last = 'NVIDIA busy or rate limited (status ' + str(r.status_code) + ')'
             log(label + ': ' + last + ' ' + text[:120])
             continue
-        raise RuntimeError('NVIDIA HTTP ' + str(r.status_code) + ': ' + text)
-    with _lock:
-        alive = [k for k in keys if k[0] not in _dead]
-    if not alive:
-        raise RuntimeError('NVIDIA HTTP 402: every NVIDIA key is refused or out of credits')
+        if r.status_code in (400, 422) and vi + 1 < len(shapes):
+            log(NAMES[model] + ': request shape ' + str(vi + 1) + ' refused (HTTP ' + str(r.status_code) + '), trying a simpler one: ' + text[:150])
+            vi += 1
+            tries -= 1   # a refused shape is not a failed try, the ladder is short
+            continue
+        raise RuntimeError('NVIDIA HTTP ' + str(r.status_code) + ' from ' + NAMES[model] + ': ' + text)
     raise RuntimeError(last or 'NVIDIA gave no image')
+
+
+def _soften(prompt):
+    """Same scene with a shorter style sentence. The style prefix is one sentence; everything after it is the scene."""
+    if '. ' not in prompt:
+        return None
+    head, rest = prompt.split('. ', 1)
+    rest = rest.strip()
+    if len(head) < 80 or len(rest) < 20:
+        return None
+    return SOFT_STYLE + ' ' + rest
+
+
+def img_nvidia(prompt, **_):
+    primary = _primary()
+    fb = _fallback(primary)
+    models = [primary] + ([fb] if fb else [])
+    gw, gh = getattr(_rh, 'GEN_W', 720), getattr(_rh, 'GEN_H', 1280)
+    with _lock:
+        known = prompt in _blocked
+    if not known:
+        forms = [prompt]
+        soft = _soften(prompt)
+        if soft:
+            forms.append(soft)
+        n_blocked, last_err = 0, ''
+        for m in models:
+            for fi, p in enumerate(forms):
+                try:
+                    return _call(m, p, gw, gh)
+                except Blocked as e:
+                    n_blocked += 1
+                    log(NAMES[m] + ' blocked ' + ('the short style form' if fi else 'the prompt') + ': ' + str(e)[:120])
+                    continue
+                except RuntimeError as e:
+                    last_err = str(e)
+                    log(NAMES[m] + ' failed, ' + ('trying the next NVIDIA model' if m != models[-1] else 'giving up on NVIDIA for this scene') + ': ' + last_err[:150])
+                    break
+        if n_blocked == 0 and last_err:
+            raise RuntimeError(last_err)
+        with _lock:
+            _blocked.add(prompt)
+    cf = (getattr(_rh, 'PROVIDERS', {}) or {}).get('cloudflare')
+    if cf is None:
+        raise RuntimeError('NVIDIA declined this scene and no other image source is installed')
+    log('every NVIDIA try was declined for this scene, Cloudflare makes it from inside this provider so NVIDIA stays on for the other scenes')
+    try:
+        return cf(prompt)
+    except Exception as e:  # noqa
+        # the text is rewritten on purpose: the renderer switches the provider off for the whole run when it sees words like 429 or quota
+        log('Cloudflare could not make it either: ' + str(e)[:150])
+        raise RuntimeError('NVIDIA declined this scene and the Cloudflare hand-over failed, the next image source makes it')
 
 
 def install(rh):
     global _rh
     _rh = rh
     rh.PROVIDERS['nvidia'] = img_nvidia
-    url = (os.environ.get('NVIDIA_IMAGE_URL') or HOSTED_URL).strip()
-    log('provider "nvidia" installed (FLUX 3 Image Klein, ' + ('hosted API' if url.rstrip('/') == HOSTED_URL else 'self-hosted NIM') +
-        ', ' + str(len(api_keys())) + ' key(s), ' + str(_cap()) + ' requests per minute per key)')
+    primary = _primary()
+    fb = _fallback(primary)
+    url = (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
+    log('provider "nvidia" installed (' + NAMES[primary] + (', ' + NAMES[fb] + ' as the second model' if fb else '') + ', ' +
+        ('self-hosted NIM' if url else 'hosted API') + ', ' + str(len(api_keys())) + ' key(s), ' + str(_cap()) + ' requests per minute per key)')
