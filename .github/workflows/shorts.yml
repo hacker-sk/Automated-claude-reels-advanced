@@ -12,7 +12,8 @@ name: Hindi Shorts
 #   2. cloudflare  Cloudflare Workers AI FLUX schnell (CF_ACCOUNT_ID / CF_API_TOKEN pairs)
 #   3. pollinations, hfspace  last free fallbacks
 #   Change the order with the repository variable SHORTS_IMAGE_ORDER (e.g. "cloudflare,nvidia,pollinations").
-#   Optional variables: NVIDIA_IMAGE_STEPS (default 16), NVIDIA_RPM (default 35), NVIDIA_IMAGE_URL (self-hosted NIM instead of the hosted API).
+#   Optional variables: NVIDIA_IMAGE_STEPS (default 16), NVIDIA_RPM (default 40 requests per minute per key), NVIDIA_RPM_MARGIN
+#   (default 2, so 38 per minute per key are used), NVIDIA_IMAGE_URL (self-hosted NIM instead of the hosted API).
 #
 # Jobs: prepare -> (flow_laptop / flow, both OFF) -> make.
 #   prepare:     GitHub-hosted, package runs only. Makes the voiceover and works out the word timing by FORCED ALIGNMENT of the known
@@ -608,7 +609,8 @@ jobs:
           NVIDIA_API_KEY_6: ${{ secrets.NVIDIA_API_KEY_6 }}
           NVIDIA_IMAGE_URL: ${{ vars.NVIDIA_IMAGE_URL }}
           NVIDIA_IMAGE_STEPS: ${{ vars.NVIDIA_IMAGE_STEPS || '16' }}
-          NVIDIA_RPM: ${{ vars.NVIDIA_RPM || '35' }}
+          NVIDIA_RPM: ${{ vars.NVIDIA_RPM || '40' }}
+          NVIDIA_RPM_MARGIN: ${{ vars.NVIDIA_RPM_MARGIN || '2' }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID_2: ${{ secrets.CF_ACCOUNT_ID_2 }}
