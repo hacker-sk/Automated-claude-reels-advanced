@@ -24,14 +24,17 @@ SCENES. Cut often: one scene per sentence or clause, a new picture about every 2
 Long sentences are split at a comma or at a quote.
 
 IMAGE PROMPTS (written for the NVIDIA catalog image models; the main provider is Qwen-Image, NIM nvcr.io/nim/qwen/qwen-image:1.0.2-variant,
-hosted catalogue model qwen/qwen-image, through pipeline/nvidia_image.py, with FLUX 3 Image Klein as the second NVIDIA model and
-Cloudflare behind them). Every image_prompt is used exactly as written. Nothing is added to it: no style text, no character notes, no
-other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must carry everything its own picture needs.
-Qwen-Image follows long, specific prompts closely, so detail is rewarded. The provider sends its own negative prompt (text, watermark,
-blur, extra limbs, photorealistic), so a prompt never needs negative words. There are no other spec files: this docstring and the
-_instructions key of jobs/package.json are the whole spec.
-  - NO word cap and NO color cap. Write as much specific detail as the picture needs (typically 100 to 200 words). MAX_PROMPT below is
-    only a safety ceiling for a runaway prompt.
+hosted catalogue model qwen/qwen-image, through pipeline/nvidia_image.py, with FLUX.1 dev as the second NVIDIA model, FLUX 3 Image Klein
+as the third and Cloudflare behind them). Every image_prompt is used exactly as written. Nothing is added to it: no style text, no
+character notes, no other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must carry everything its
+own picture needs. The provider sends its own negative prompt (text, watermark, blur, extra limbs, photorealistic), so a prompt never
+needs negative words. There are no other spec files: this docstring and the _instructions key of jobs/package.json are the whole spec.
+  - WHY SO DETAILED: these are open-weight models. A paid, closed model quietly fills gaps with its own taste; an open-weight model
+    fills every gap with a guess, and the guesses change from picture to picture (a different face, height, outfit or room each time).
+    Whatever the prompt does not say, the model invents. So the prompt says everything the picture needs and leaves nothing to chance.
+  - LONG AND VERY SPECIFIC. Each prompt is a full scene description: typically 200 to 350 words after the style prefix, written as plain
+    sentences. NO word cap and NO color cap (MAX_PROMPT below is only a safety ceiling for a runaway prompt). A short or vague prompt
+    gives a generic, flat, inconsistent picture; a long and exact one gives a rich picture that matches the story and the other scenes.
   - PICTURE SHAPE: the reel shows the picture as a SQUARE on a black background with the captions under it, so the renderer asks the image
     model for 1:1. Write square 1:1 composition with the subject centered. Never landscape, wide, 16:9, panoramic or tall vertical wording.
   - STYLE PREFIX (mandatory): every image_prompt begins word for word with:
@@ -41,16 +44,25 @@ _instructions key of jobs/package.json are the whole spec.
     depth with a soft painted background, square 1:1 composition with the main subject centered."
     The prefix is ONE sentence with no '. ' inside it: pipeline/nvidia_image.py splits the prompt at the first '. ' to build a shorter
     style form when NVIDIA blocks a prompt. No hex codes, no 'naive', 'flat' or 'unshaded' wording.
-  - DETAILED FORMULA: prefix + 3 to 6 plain sentences in this order: (1) framing: shot type and angle (extreme close-up, close portrait,
-    medium, wide establishing, low angle, view from behind a shoulder); (2) subject: the focal point, using the exact character bible
-    description; (3) action and emotion: pose, gesture, hands, eyes, eyebrows, mouth; (4) setting: foreground, midground and background
-    with concrete objects; (5) light and color: time of day, light direction, warm versus cool areas, dominant colors; (6) mood in a phrase.
+  - DETAILED FORMULA: prefix + 6 to 12 plain sentences in this order: (1) framing: shot type, camera angle and distance (extreme
+    close-up, close portrait, medium, wide establishing, low angle looking up, view from behind a shoulder); (2) every character in the
+    picture, each with the FULL character bible description pasted word for word, plus where he stands (left, right, center, foreground,
+    background) and how large he is against the others; (3) action and emotion for each character: pose of the body, what each hand
+    holds or does, where the eyes look, eyebrows, mouth, visible emotion; (4) setting: foreground, midground and background, every object
+    named with its size, material, color and position; (5) light and color: time of day, light direction, warm versus cool areas, the
+    dominant colors of each big area; (6) mood in a phrase and what the eye should land on first.
+  - CHARACTER SPECIFICS (never left to the model): head shape and size, body height measured in head-heights, build (slender, broad,
+    short), proportions against the other characters (who is taller and by how much), limb length, face (eyes, eyebrows, mouth, beard),
+    exact clothing with colors, borders and patterns, every accessory (spectacles, bag, topknot, shawl), and the one distinctive visual
+    marker. Animals and creatures get the same: size against a person, body shape, mane, fur color, eyes, tail, paws.
+  - SCENE SPECIFICS: how many characters or objects (give the exact number), which one is on the left and which on the right, what is in
+    front of and behind what, how far apart they are, the ground, the sky, plants and small background details that tell the story.
   - Describe only what IS visible, in positive words. No negative phrasing ("no X", "not", "without X" can make the model draw X). No
     words, letters, signs, labels or numbers in the picture: the renderer adds the captions.
   - INSTAGRAM REACH: scene 1 stops the scroll (one bold emotional focal point, strong warm versus cool contrast). Vary framing from cut to
     cut. Faces show clear emotion. Backgrounds rich but soft so the subject reads instantly at phone size. Climax scenes get dramatic light
     and motion lines; lesson scenes get calm, warm, hopeful light; the last scene is warm and inviting to share.
-  - NVIDIA FILTER. A blocked prompt is retried in a shorter style form, then on the second NVIDIA model, then handed to Cloudflare from
+  - NVIDIA FILTER. A blocked prompt is retried in a shorter style form, then on the next NVIDIA model, then handed to Cloudflare from
     inside the provider, so NVIDIA stays on for the other scenes (render_hindi.py switches a provider off after 6 failures).
   - Words that can trip the filter, never use them in an image_prompt: bare, naked, dead, death, die, kill, blood, skeleton, corpse, grave,
     weapon, sword, gun, knife, attack, fight, war, collide, burst, explode, devour, eat, terrified, horror, scream, torture, bully, cult,
@@ -62,11 +74,12 @@ _instructions key of jobs/package.json are the whole spec.
     around raised hands; sadness = a wilted flower in a clay pot under one small grey raincloud; anxiety = tangled yarn around a head;
     lion roar = an open mouth with curved sound-wave arcs and birds flying out of the trees.
   - If NVIDIA cannot make a scene, Cloudflare and the other fallbacks make it from the same prompt (they read mainly the first part).
-CONSISTENCY. Before writing prompts, write a _character_bible key in the package (ignored by the renderer): one fixed description for every
-recurring character, animal, object and place, each with one distinctive visual marker (border color, spectacles, beard, kurta color, bag).
-Paste that description WORD FOR WORD into every prompt that shows it; never shorten it and never write 'the same man' or 'as before' (the
-model has no memory). The fixed prefix keeps the style the same; keep one palette family and a logical time of day across the story.
-Neighbouring prompts differ in framing and composition unless the story needs the same.
+CONSISTENCY. Before writing prompts, write a _character_bible key in the package (ignored by the renderer): one fixed, FULL description
+for every recurring character, animal, object and place, each with its proportions (height in head-heights, build, size against the
+others), its exact appearance and one distinctive visual marker (border color, spectacles, beard, kurta color, bag). Paste that description
+WORD FOR WORD into every prompt that shows it; never shorten it and never write 'the same man' or 'as before' (the model has no memory).
+The fixed prefix keeps the style the same; keep one palette family and a logical time of day across the story. Neighbouring prompts differ
+in framing and composition unless the story needs the same.
 
 The mood picks the background music (only when bgm is true): one random song named <mood>_NN or neutral_NN in music_hindi/ (see music_picker.py).
 
