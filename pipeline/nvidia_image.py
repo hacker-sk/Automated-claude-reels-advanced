@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """NVIDIA image provider for the Hindi renderer. Main model: Qwen-Image, NIM nvcr.io/nim/qwen/qwen-image:1.0.2-variant
-(catalogue model qwen/qwen-image). Second NVIDIA model: FLUX 3 Image Klein.
+(catalogue model qwen/qwen-image). Second NVIDIA model: FLUX 3 Image Klein. Third: FLUX.1 dev (hosted, same JSON shape).
 
 run_hindi.py calls install(render_hindi), which registers the provider name 'nvidia' in render_hindi.PROVIDERS. It is used only
 when the image order (HINDI_IMAGE_ORDER, set from IMAGE_PROVIDER_ORDER by pipeline/run_shorts.py) names it, e.g.
@@ -16,8 +16,9 @@ Qwen-Image NIM path:
 Environment:
   NVIDIA_API_KEY, NVIDIA_API_KEY_2 ... _6   keys from build.nvidia.com (nvapi-...). A key that is refused or out of credits
                                             (HTTP 401/402/403) is skipped for that address for the rest of the run.
-  NVIDIA_IMAGE_MODEL    optional. 'qwen-image' (default) or 'flux-3-image-klein'.
-  NVIDIA_FALLBACK_MODEL optional. The second NVIDIA model, default 'flux-3-image-klein'. Set it to 'none' to use only one model.
+  NVIDIA_IMAGE_MODEL    optional. 'qwen-image' (default), 'flux-3-image-klein' or 'flux-1-dev'.
+  NVIDIA_FALLBACK_MODEL optional. Comma list of the NVIDIA models tried after the main one, default 'flux-3-image-klein,flux-1-dev'.
+                        Set it to 'none' to use only one model.
   NVIDIA_QWEN_NIM       optional. The Qwen-Image NIM path, default nvcr.io/nim/qwen/qwen-image:1.0.2-variant.
   NVIDIA_IMAGE_URL      optional. Self-hosted NIM address for the MAIN model (e.g. http://my-gpu-host:8000/v1/infer).
   NVIDIA_QWEN_URL       optional. One exact hosted Qwen-Image address (skips the address list below).
@@ -26,6 +27,7 @@ Environment:
   NVIDIA_QWEN_CFG       optional, default 4.0 (Qwen-Image guidance scale; higher follows the detailed prompt more strictly).
   NVIDIA_QWEN_NEGATIVE  optional, replaces NEGATIVE below (Qwen-Image only).
   NVIDIA_IMAGE_STEPS    optional, default 16 (FLUX 3 Image Klein only, the distilled checkpoint's own setting).
+  NVIDIA_FLUX_DEV_STEPS optional, default 30 (FLUX.1 dev only).
   NVIDIA_RPM            optional, the hosted limit in requests per minute PER KEY (default 40).
   NVIDIA_RPM_MARGIN     optional, requests kept free below the limit as a safety margin (default 2, so 38 per minute per key).
 
@@ -33,7 +35,15 @@ Hosted Qwen-Image address: the first run got 404 from https://ai.api.nvidia.com/
 the hosted route in its docs, so the provider tries a short list (_qwen_candidates): the OpenAI-style
 https://integrate.api.nvidia.com/v1/images/generations with model qwen/qwen-image, then the /v1/genai/ routes for qwen-image and
 qwen-image-2512. A 404 (or a refused key) moves on to the next address; the first address that makes an image is used for every later
-scene and is named in the log ("Qwen-Image works at ..."). If none works, FLUX 3 Image Klein takes over as before.
+scene and is named in the log ("Qwen-Image works at ..."). If none works, the next NVIDIA model takes over.
+
+Why Qwen-Image often answers 404 (NVIDIA forum reports): on build.nvidia.com qwen/qwen-image is mainly a downloadable self-hosted
+NIM, not an active free-tier serverless endpoint, and personal organisations often lack the "Public API Endpoints" scope, so every
+POST to ai.api.nvidia.com/v1/genai/... answers 404 "Function not found for account" while GET integrate.api.nvidia.com/v1/models
+still works. That is an account/catalogue limit, not a typo. FLUX.1 dev (black-forest-labs/flux.1-dev) is the hosted route NVIDIA's
+own Qwen-Image API reference calls, with the same JSON shape, so it is the last NVIDIA fallback. To get the Public API Endpoints
+scope, email help@build.nvidia.com with the account email and the key prefix (nvapi-...).
+A 404 on any hosted address is remembered for the run (_gone), so a dead route costs one request, not one per scene.
 
 Request shapes: the Qwen-Image body is sent in a short ladder, richest first: prompt + size + steps + seed + cfg_scale +
 negative_prompt, then simpler bodies, then the model's native size. The first shape the API accepts is remembered for the rest of the
@@ -45,7 +55,7 @@ same number as MAX_PROMPT in pipeline/package.py) cuts a runaway prompt.
 
 Content filter handling (NVIDIA answers CONTENT_FILTERED when it blocks a prompt or the picture it made):
   1. the prompt goes to the main model, then (when it is blocked) the same scene in a shorter style form (SOFT_STYLE + the scene text);
-  2. the same two forms go to the second NVIDIA model;
+  2. the same two forms go to each further NVIDIA model;
   3. when every try is blocked, the scene is handed to the Cloudflare provider from inside this provider. The renderer therefore
      never sees a failure and keeps NVIDIA switched on for the other scenes (it switches a provider off for the whole run after
      6 failures). The log line says which scenes were handed over.
@@ -60,7 +70,8 @@ Rate limit handling (40 requests per minute per key):
 
 Size: the reel shows the picture as a square (1024 x 1024 asked by the renderer) or, in the older layout, a portrait (720 x 1280). The
 same shape is scaled to the largest size the FLUX API takes (512-1568 in steps of 16, at most 1,062,400 pixels). Qwen-Image is first
-asked for that same size and, when the API refuses it, for its native size (1328 x 1328 square, 928 x 1664 portrait).
+asked for that same size and, when the API refuses it, for its native size (1328 x 1328 square, 928 x 1664 portrait). FLUX.1 dev takes
+768-1344 in steps of 64; its last request shape is the plain 1024 x 1024 body.
 """
 import base64
 import io
@@ -76,7 +87,8 @@ from PIL import Image
 
 QWEN_NIM = 'nvcr.io/nim/qwen/qwen-image:1.0.2-variant'
 FLUX_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein'
-NAMES = {'qwen-image': 'Qwen-Image', 'flux-3-image-klein': 'FLUX 3 Image Klein'}
+FLUX_DEV_URL = 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev'
+NAMES = {'qwen-image': 'Qwen-Image', 'flux-3-image-klein': 'FLUX 3 Image Klein', 'flux-1-dev': 'FLUX.1 dev'}
 STATUS_URL = 'https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/'
 MAX_PIXELS = 1062400
 MAX_TRIES = 8
@@ -101,7 +113,7 @@ def hosted_from_nim(path):
     return 'https://ai.api.nvidia.com/v1/genai/' + (p or 'qwen/qwen-image')
 
 
-HOSTED = {'qwen-image': hosted_from_nim(_nim_path()), 'flux-3-image-klein': FLUX_URL}
+HOSTED = {'qwen-image': hosted_from_nim(_nim_path()), 'flux-3-image-klein': FLUX_URL, 'flux-1-dev': FLUX_DEV_URL}
 OPENAI_URL = 'https://integrate.api.nvidia.com/v1/images/generations'
 
 
@@ -182,6 +194,16 @@ def size_for(w, h):
         else:
             nh -= 16
     return nw, nh
+
+
+def dev_size(w, h):
+    """FLUX.1 dev size: same shape as asked, about one megapixel, each side 768-1344 in steps of 64."""
+    w, h = float(w or 1024), float(h or 1024)
+    scale = math.sqrt(1048576.0 / (w * h))
+
+    def snap(v):
+        return max(768, min(1344, int(round(v * scale / 64.0)) * 64))
+    return snap(w), snap(h)
 
 
 def native_size(w, h):
@@ -281,9 +303,15 @@ def _primary():
     return m if m in HOSTED else 'qwen-image'
 
 
-def _fallback(primary):
-    m = (os.environ.get('NVIDIA_FALLBACK_MODEL') or 'flux-3-image-klein').strip().lower()
-    return m if (m in HOSTED and m != primary) else None
+def _fallbacks(primary):
+    """The NVIDIA models tried after the main one, in order (NVIDIA_FALLBACK_MODEL, comma list; 'none' = no fallback)."""
+    raw = os.environ.get('NVIDIA_FALLBACK_MODEL') or 'flux-3-image-klein,flux-1-dev'
+    out = []
+    for m in raw.split(','):
+        m = m.strip().lower()
+        if m in HOSTED and m != primary and m not in out:
+            out.append(m)
+    return out
 
 
 def _url_for(model):
@@ -299,6 +327,13 @@ def _shapes(model, prompt, w, h, seed, gw, gh, kind='genai'):
     base = {'prompt': p, 'width': w, 'height': h}
     if model == 'flux-3-image-klein':
         return [dict(base, steps=_int_env('NVIDIA_IMAGE_STEPS', 16)), base]
+    if model == 'flux-1-dev':
+        dw, dh = dev_size(gw, gh)
+        d = {'prompt': p, 'width': dw, 'height': dh}
+        steps = _int_env('NVIDIA_FLUX_DEV_STEPS', 30)
+        return [dict(d, mode='base', cfg_scale=3.5, steps=steps, seed=seed), dict(d, cfg_scale=3.5, steps=steps, seed=seed),
+                dict(d, steps=steps, seed=seed), {'prompt': p, 'width': 1024, 'height': 1024, 'seed': seed},
+                {'prompt': p, 'width': 1024, 'height': 1024}]
     nw, nh = native_size(gw, gh)
     steps = _int_env('NVIDIA_QWEN_STEPS', 30)
     cfg = _float_env('NVIDIA_QWEN_CFG', 4.0)
@@ -323,7 +358,19 @@ def _call(model, prompt, gw, gh):
     """One picture from one NVIDIA model, trying each known address for it. Raises Blocked or RuntimeError."""
     url = _url_for(model)
     if url.rstrip('/') != HOSTED[model] or model != 'qwen-image':
-        return _call_at(model, prompt, gw, gh, url, 'openai' if url.rstrip('/').endswith('/images/generations') else 'genai')
+        with _lock:
+            dead_route = url in _gone
+        if dead_route:
+            # this route already answered 404 in this run (missing Public API Endpoints scope / not hosted): skip it at no cost
+            raise _Gone('NVIDIA HTTP 404 from ' + NAMES[model] + ' at ' + url + ' (answered 404 earlier in this run)')
+        try:
+            return _call_at(model, prompt, gw, gh, url, 'openai' if url.rstrip('/').endswith('/images/generations') else 'genai')
+        except _Gone:
+            with _lock:
+                if url not in _gone:
+                    _gone.add(url)
+                    log(NAMES[model] + ': ' + url + ' answered 404 (not hosted for this account), leaving it out for the rest of the run')
+            raise
     with _lock:
         won = _won.get(model)
     cands = [won] if won else [c for c in _qwen_candidates() if c[0] not in _gone]
@@ -436,8 +483,7 @@ def _soften(prompt):
 
 def img_nvidia(prompt, **_):
     primary = _primary()
-    fb = _fallback(primary)
-    models = [primary] + ([fb] if fb else [])
+    models = [primary] + _fallbacks(primary)
     gw, gh = getattr(_rh, 'GEN_W', 720), getattr(_rh, 'GEN_H', 1280)
     with _lock:
         known = prompt in _blocked
@@ -480,9 +526,9 @@ def install(rh):
     _rh = rh
     rh.PROVIDERS['nvidia'] = img_nvidia
     primary = _primary()
-    fb = _fallback(primary)
+    fbs = _fallbacks(primary)
     url = (os.environ.get('NVIDIA_IMAGE_URL') or '').strip()
     where = (' from NIM ' + _nim_path() + ', hosted addresses tried in turn' if primary == 'qwen-image' and not url else '')
     log('provider "nvidia" installed (' + NAMES[primary] + where +
-        (', ' + NAMES[fb] + ' as the second model' if fb else '') + ', ' +
+        (', ' + ' then '.join(NAMES[f] for f in fbs) + ' as fallback' if fbs else '') + ', ' +
         ('self-hosted NIM' if url else 'hosted API') + ', ' + str(len(api_keys())) + ' key(s), ' + str(_cap()) + ' requests per minute per key)')
