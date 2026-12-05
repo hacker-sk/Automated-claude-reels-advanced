@@ -7,9 +7,9 @@ The package carries everything the renderer needs, so no topic, script or image-
   "title": "...", "description": "...", "mood": "emotional",          (mood: motivational|emotional|neutral; the older inspiring|mysterious|dramatic|upbeat|calm still work)
   "hashtags": ["..."], "tags": ["..."],                              (optional, same handling as the script step)
   "hook": "opening line shown above the picture"  or  {"line": "...", "focus": "..."},   (optional, default = script opening)
-  "art_style": "short name of the look, e.g. Indian Sepia Stickman Cartoon",
+  "art_style": "short name of the look, e.g. Minimalist Ink Doodle Symbols",
                                                                      (optional, only a label passed to the renderer for its fallback image providers; default "illustration".
-                                                                      It does not add any style wording: the style must be written inside every image_prompt)
+                                                                      It does not add any style wording: the style prefix must be written inside every image_prompt)
   "voice_style": "delivery style for this script",                    (optional, written for every script; sent after the Iapetus voice description; default style when empty)
   "random_bg": true,                                                 (optional, default false = plain black screen; true = one random artwork background)
   "bgm": true,                                                       (optional, default false = no background music; true = a song picked by the mood)
@@ -19,29 +19,35 @@ The package carries everything the renderer needs, so no topic, script or image-
 STORY. No fixed story format and no fixed story rules: the story, its shape, its length and its tone are decided freshly for every
 package, because nobody knows in advance what will work. Narration is Devanagari only.
 
-IMAGE PROMPTS (written for the NVIDIA catalog image models; the main provider is FLUX 3 Image Klein through pipeline/nvidia_image.py).
-Every image_prompt is used exactly as written. Nothing is added to it: no style text, no character notes, no other scene. The image
-model sees ONE prompt at a time and has no memory, so each prompt must carry everything its own picture needs.
-  - NO word or character limit. Write as much detail as the picture needs. Only a safety ceiling (MAX_PROMPT below, and the same
-    number in pipeline/nvidia_image.py) cuts a runaway prompt.
-  - Write a detailed caption, the way the model was trained: describe framing, subject, background and lighting. Aim for as much
-    control over the picture as possible: art style and medium, linework, palette and texture; every person, animal and object
-    (age, build, face, hair, clothing and colours, pose, expression, action, and where each stands in relation to the others);
-    setting and time of day; props and background layers; composition (shot size, camera angle and height, lens feel, where the
-    subject sits in the frame, foreground / middle / background); light (direction, colour, softness, shadows); mood and finish.
-  - Any number of people or subjects, as many as the scene needs.
-  - Put the essentials first (art style, main subject, action). If NVIDIA fails for a scene, Cloudflare and the other fallbacks make
-    it from the same prompt cut to what they accept (they read mainly the first part), so the opening of the prompt should still
-    draw a good picture on its own.
-  - Describe what should be in the picture. Negative phrasing ("no X", "without X") can make the model draw X. Anything that needs
-    readable writing (signs, books, screens) is best drawn as plain marks or blank surfaces, because drawn writing comes out garbled.
-  - The picture sits in a framed window in the video: keep the important subject clear of the edges.
-CONSISTENCY. Keep recurring characters, places, objects, light and art style consistent across the whole video by carrying their
-defining traits (face, hair, clothing and colours, build, distinguishing marks, the palette, the light and the style of the world)
-into every prompt that shows them, so all images feel like one story and one world. This is done by judgement for each story: describe
-the traits fully and consistently, no fixed copy-paste wording or fixed length is required. A prompt cannot refer to another image or
-to the script (the model has no memory), so restate the traits instead. When the video has no recurring subject, each prompt is simply
-a fresh complete picture in the same style.
+IMAGE PROMPTS (reels, vertical; written for the NVIDIA catalog image models, the main provider is FLUX 3 Image Klein through
+pipeline/nvidia_image.py, which asks for a portrait size). Every image_prompt is used exactly as written. Nothing is added to it: no style
+text, no character notes, no other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must carry
+everything its own picture needs. Full rules with the safe-translation table: progress/PACKAGE_FORMAT.md.
+  - STYLE PREFIX (mandatory): every image_prompt begins word for word with:
+    "Minimalist 2D flat vector-style black ink doodle illustration on a solid uniform off-white paper background (#F5F5F0), clean uniform
+    marker line weight, simple naive hand-drawn sketch aesthetic, completely flat unshaded color fills, ample negative space, tall vertical
+    9:16 composition."  (Only when the user asks for Dark Mode / Chalk Mode: the chalk-on-charcoal (#181818) version of the same prefix.)
+    No landscape, wide or 16:9 size wording anywhere: these are reels and the renderer sets the portrait size.
+  - FORMULA: prefix + framing and ONE primary subject + 1 to 2 micro-details with a muted accent color. 45 to 75 words in total.
+    MAX_PROMPT below is only a safety ceiling for a runaway prompt.
+  - SUBJECT PRIORITY: 1 a single symbolic object (default); 2 a diagram or split visual (arrows, balance scale, graph, maze, Venn circles,
+    dividing line); 3 an empty minimalist environment with no people; 4 a minimalist stick figure ONLY when the narration needs a human
+    posture or interpersonal action that an object cannot show.
+  - COMPOSITION AND COLOR: 1 primary focal subject and at most 2 small micro-elements, at least 40 percent empty frame. About 90 percent
+    black ink (#111111) on off-white (#F5F5F0); at most 1 or 2 flat muted accents on the one key detail: coral-red #D9534F, ochre-yellow
+    #E6B800, slate blue #4A7C9B, sage green #5C8D67.
+  - Describe only what IS visible. No negative phrasing ("no X", "not", "without X" can make the model draw X). No words, letters, labels,
+    book titles or numbers in the picture: draw books, signs and screens as plain shapes.
+  - NVIDIA filters block psychology, medical, conflict, self-harm, substance and trademark terms: translate those ideas into symbols (grief =
+    wilted flower under a small grey raincloud, anxiety = brain outline with tangled yarn, burnout = battery with one tiny red bar and a melted
+    candle, conflict = two colliding zigzag lines in coral-red, running out of time = hourglass with the sand settled, loneliness = one chair in an
+    empty room, ...) and strip every brand, app and public figure name. The full table is in progress/PACKAGE_FORMAT.md.
+  - If NVIDIA fails for a scene, Cloudflare and the other fallbacks make it from the same prompt (they read mainly the first part), so the
+    prompt stays short and the subject comes straight after the prefix.
+CONSISTENCY. The fixed prefix keeps the style of the whole video the same. A recurring character or object keeps one short fixed description
+(for example a small sage-green stick figure), repeated in the same words in every prompt that shows it. A prompt cannot refer to another image
+or to the script (the model has no memory), so restate the traits instead. Neighbouring prompts differ in subject, framing and composition
+unless the story needs the same.
 
 The mood picks the background music (only when bgm is true): one random song named <mood>_NN or neutral_NN in music_hindi/ (see music_picker.py).
 
