@@ -21,7 +21,8 @@ How it is wired, without changing the big renderer file:
 
 Environment (all optional):
   CF_IMAGE_MODEL   Cloudflare model id, default @cf/black-forest-labs/flux-2-klein-4b (set @cf/black-forest-labs/flux-1-schnell to go back)
-  CF_PROMPT_MAX    longest prompt sent to Cloudflare in characters, default 6000. A 400 answer to a long prompt is retried once cut to 2000.
+  CF_PROMPT_MAX    longest prompt sent to Cloudflare in characters, default 2000. A longer prompt is cut at the last full sentence
+                   that fits (the style, framing, characters and action fields come first, so light and mood are cut first).
   CF_STEPS         steps for the JSON model flux-1-schnell only, default 6 (the FLUX.2 klein models are fixed at 4)
 """
 import base64
@@ -32,6 +33,7 @@ import time
 FIELD_ORDER = ('style', 'framing', 'characters', 'action', 'setting', 'light', 'mood')
 NEGATIVE_KEY = 'negative'
 CF_DEFAULT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b'
+CF_PROMPT_MAX = 2000
 
 # How each image model takes its input. 'text': one merged prompt text. 'fields': the merged prompt plus the listed package fields,
 # each sent under the request field name on the right.
@@ -135,7 +137,15 @@ def cf_model():
     return (os.environ.get('CF_IMAGE_MODEL') or CF_DEFAULT_MODEL).strip()
 
 
+def cf_prompt_max():
+    try:
+        return max(200, int(os.environ.get('CF_PROMPT_MAX') or CF_PROMPT_MAX))
+    except ValueError:
+        return CF_PROMPT_MAX
+
+
 def _cut(text, limit):
+    """At most `limit` characters, ending at the last full sentence that fits (the hard cut only when no sentence end is near)."""
     if len(text) <= limit:
         return text
     head = text[:limit]
@@ -164,7 +174,7 @@ def cloudflare_provider(rh):
             form = {'prompt': (None, text), 'width': (None, str(w)), 'height': (None, str(h))}
             return requests.post(url, headers=head, files=form, timeout=180)
         steps = int(os.environ.get('CF_STEPS') or 6)
-        return requests.post(url, headers=head, json={'prompt': text[:2000], 'steps': steps}, timeout=120)
+        return requests.post(url, headers=head, json={'prompt': text, 'steps': steps}, timeout=120)
 
     def img_cloudflare(prompt, **_):
         cf_rate_limited = False
@@ -172,7 +182,10 @@ def cloudflare_provider(rh):
         if not accts:
             raise RuntimeError('Cloudflare keys not set')
         model = cf_model()
-        text = _cut(model_input(model, prompt)['prompt'], int(os.environ.get('CF_PROMPT_MAX') or 6000))
+        full = model_input(model, prompt)['prompt']
+        text = _cut(full, cf_prompt_max())
+        if len(text) < len(full):
+            rh.log('cloudflare prompt cut from ' + str(len(full)) + ' to ' + str(len(text)) + ' characters')
         w, h = _cf_size(rh)
         with rh._lock:
             live = [a for a in accts if a[0] not in rh._cf_dead]
@@ -183,10 +196,6 @@ def cloudflare_provider(rh):
         for k in range(len(live)):
             label, acct, tok = live[(turn + k) % len(live)]
             r = post(model, acct, tok, text, w, h)
-            if r.status_code == 400 and len(text) > 2000:
-                text = _cut(text, 2000)
-                rh.log('cloudflare ' + label + ' answered 400 to a long prompt, trying once with it cut to ' + str(len(text)) + ' characters')
-                r = post(model, acct, tok, text, w, h)
             if r.status_code in (401, 403, 429):
                 body = r.text[:300]
                 low = body.lower()
@@ -250,7 +259,7 @@ def install(rh):
 
     rh.make_images = make_images
     rh.generate_image = generate_image
-    patched = 'Cloudflare ' + cf_model().split('/')[-1]
+    patched = 'Cloudflare ' + cf_model().split('/')[-1] + ' (prompt limit ' + str(cf_prompt_max()) + ' characters)'
     try:
         from pipeline import nvidia_image as nv
         orig_shapes = nv._shapes
