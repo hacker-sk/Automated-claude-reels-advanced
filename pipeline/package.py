@@ -9,11 +9,14 @@ The package carries everything the renderer needs, so no topic, script or image-
   "hook": "opening line shown above the picture"  or  {"line": "...", "focus": "..."},   (optional, default = script opening)
   "art_style": "short name of the look, e.g. Rich Pencil and Ink Watercolor Storybook",
                                                                      (optional, only a label passed to the renderer for its fallback image providers; default "illustration".
-                                                                      It does not add any style wording: the style prefix must be written inside every image_prompt)
+                                                                      It does not add any style wording: the style text is written in the style field of every scene)
   "voice_style": "delivery style for this script",                    (optional, written for every script; sent after the Iapetus voice description; default style when empty)
   "random_bg": true,                                                 (optional, default false = plain black screen; true = one random artwork background)
   "bgm": true,                                                       (optional, default false = no background music; true = a song picked by the mood)
-  "scenes": [{"narration": "Hindi in Devanagari", "image_prompt": "English prompt used as written"}, ...]
+  "image_defaults": {"style": "...", "negative": "..."},               (optional: fields every scene gets unless the scene has its own value for that field)
+  "scenes": [{"narration": "Hindi in Devanagari",
+              "image": {"style": "...", "framing": "...", "characters": "...", "action": "...", "setting": "...", "light": "...", "mood": "...", "negative": "..."}}, ...]
+                                                                     (the older {"narration": "...", "image_prompt": "one English text"} still works)
 }
 
 STORY. No fixed story format and no fixed story rules: the story, its shape, its length and its tone are decided freshly for every
@@ -23,9 +26,30 @@ SCENES. Cut often: one scene per sentence or clause, a new picture about every 2
 80 second story has 25 to 35 scenes. Never fewer than about 4 spoken words in a scene (the renderer holds a picture at least 0.8 s).
 Long sentences are split at a comma or at a quote.
 
+IMAGE FIELDS. Every package is written with FIELDS, not with one long text: each scene has an "image" object (older packages with a single
+"image_prompt" text still run). pipeline/image_fields.py hands the fields to each image model in the form that model takes:
+  - a model that takes plain text (FLUX.2 [klein] 4B on Cloudflare, FLUX.1 dev, FLUX 3 Image Klein) gets ONE text: the fields merged in the
+    fixed order style, framing, characters, action, setting, light, mood, one sentence each (an extra field is added after them);
+  - a model that takes several fields (Qwen-Image: prompt + negative_prompt) gets the merged text and the negative field as its own field.
+The negative field is never merged into the text, so no negative words ever sit inside a positive prompt. The merged text is stored as the
+scene's image_prompt (Flow, thumbnails and every older code path read that), and the fields themselves travel with the scene as image_fields.
+Fields, each written as plain English sentences with the same rules as the image prompt rules below:
+  style       the STYLE PREFIX sentence below, word for word (one sentence, no '. ' inside it); put it once in image_defaults and every scene gets it
+  framing     formula step (1): shot type, camera angle and distance
+  characters  formula step (2) and the CHARACTER SPECIFICS: every character in the picture with the FULL character bible description pasted
+              word for word, where each stands and how large each is against the others
+  action      formula step (3): pose, what each hand holds or does, eyes, eyebrows, mouth, emotion
+  setting     formula step (4) and the SCENE SPECIFICS: foreground, midground, background, every object with size, material, color, position
+  light       formula step (5): time of day, light direction, warm versus cool areas, dominant colors
+  mood        formula step (6): the mood in a phrase and what the eye should land on first
+  negative    optional: things to keep out of the picture, as a plain comma list (only a model with its own negative field uses it)
+Every field is written fresh for its own scene, because the image model sees one scene at a time and has no memory. A scene needs enough
+field text to make 40 or more characters in total.
+
 IMAGE PROMPTS (written for the NVIDIA catalog image models; the main provider is Qwen-Image, NIM nvcr.io/nim/qwen/qwen-image:1.0.2-variant,
 hosted catalogue model qwen/qwen-image, through pipeline/nvidia_image.py, with FLUX.1 dev as the second NVIDIA model, FLUX 3 Image Klein
-as the third and Cloudflare behind them). Every image_prompt is used exactly as written. Nothing is added to it: no style text, no
+as the third and Cloudflare behind them; Cloudflare makes its pictures with FLUX.2 [klein] 4B). The merged fields of a scene (or its image_prompt)
+are used exactly as written. Nothing is added to them: no style text, no
 character notes, no other scene. The image model sees ONE prompt at a time and has no memory, so each prompt must carry everything its
 own picture needs. The provider sends its own negative prompt (text, watermark, blur, extra limbs, photorealistic), so a prompt never
 needs negative words. There are no other spec files: this docstring and the _instructions key of jobs/package.json are the whole spec.
@@ -77,7 +101,7 @@ needs negative words. There are no other spec files: this docstring and the _ins
 CONSISTENCY. Before writing prompts, write a _character_bible key in the package (ignored by the renderer): one fixed, FULL description
 for every recurring character, animal, object and place, each with its proportions (height in head-heights, build, size against the
 others), its exact appearance and one distinctive visual marker (border color, spectacles, beard, kurta color, bag). Paste that description
-WORD FOR WORD into every prompt that shows it; never shorten it and never write 'the same man' or 'as before' (the model has no memory).
+WORD FOR WORD into every prompt that shows it (the characters field); never shorten it and never write 'the same man' or 'as before' (the model has no memory).
 The fixed prefix keeps the style the same; keep one palette family and a logical time of day across the story. Neighbouring prompts differ
 in framing and composition unless the story needs the same.
 
@@ -87,7 +111,7 @@ Same checks as the n8n 'Claude Package' node.
 """
 import json
 
-from . import script
+from . import image_fields, script
 
 MAX_PROMPT = 8000   # safety ceiling only (a runaway prompt); not a style limit. Keep in step with the cut in pipeline/nvidia_image.py
 MUSIC_MOODS = ('motivational', 'emotional', 'neutral')
@@ -105,7 +129,8 @@ def _flag(v):
 
 
 def parse(raw):
-    """Returns {'prep', 'scenes', 'hook', 'style_name', 'voice_style', 'random_bg', 'bgm'}; raises RuntimeError with a readable message when the package is unusable."""
+    """Returns {'prep', 'scenes', 'hook', 'style_name', 'voice_style', 'random_bg', 'bgm'}; raises RuntimeError with a readable message when the package is unusable.
+    A scene written with image fields comes back with image_prompt (the fields merged into one text) and image_fields (the fields themselves)."""
     try:
         b = json.loads(raw)
     except ValueError as e:
@@ -123,21 +148,37 @@ def parse(raw):
     in_scenes = b.get('scenes') if isinstance(b.get('scenes'), list) else []
     if not in_scenes:
         raise RuntimeError('package: scenes list is empty')
+    defaults = image_fields.clean(b.get('image_defaults'))
     scenes = []
     for i, s in enumerate(in_scenes):
         s = s if isinstance(s, dict) else {}
-        n, p = _s(s.get('narration')), _s(s.get('image_prompt'))
+        n = _s(s.get('narration'))
+        fields = image_fields.scene_fields(s, defaults)
+        p = image_fields.merge(fields) if fields else _s(s.get('image_prompt'))
         if not n:
             raise RuntimeError('package: scene %d has no narration' % (i + 1))
         if script._has_latin([{'narration': n}]):
             raise RuntimeError('package: scene %d narration has Latin letters; write English words in Devanagari' % (i + 1))
         if len(p) < 40:
-            raise RuntimeError('package: scene %d has no usable image_prompt' % (i + 1))
-        scenes.append({'narration': n, 'image_prompt': p[:MAX_PROMPT]})
+            raise RuntimeError('package: scene %d has no usable image description (image fields or image_prompt)' % (i + 1))
+        entry = {'narration': n, 'image_prompt': p[:MAX_PROMPT]}
+        if fields:
+            entry['image_fields'] = fields
+        scenes.append(entry)
+    sent_fields = [sc.get('image_fields') for sc in scenes]
     prep = script.prepare_narration({'title': title, 'description': description, 'hashtags': b.get('hashtags'),
                                      'tags': [_s(t) for t in (b.get('tags') or []) if _s(t)] if isinstance(b.get('tags'), list) else [],
                                      'mood': mood, 'scenes': scenes})
-    scenes = [{'narration': _s(s['narration']), 'image_prompt': _s(s['image_prompt'])} for s in prep['scenes']]
+    out_scenes = []
+    for i, s in enumerate(prep['scenes']):
+        entry = {'narration': _s(s['narration']), 'image_prompt': _s(s['image_prompt'])}
+        f = s.get('image_fields') if isinstance(s.get('image_fields'), dict) else None
+        if not f and len(prep['scenes']) == len(sent_fields):
+            f = sent_fields[i]
+        if f:
+            entry['image_fields'] = f
+        out_scenes.append(entry)
+    scenes = out_scenes
     hook = b.get('hook')
     if isinstance(hook, dict):
         hook = {'line': _s(hook.get('line') or hook.get('text')), 'focus': _s(hook.get('focus'))}
