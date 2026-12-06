@@ -7,13 +7,12 @@ name: Hindi Shorts
 # Art style: pick one of the six prebuilt styles, or leave "random" (the default). A chat package can also carry its own
 # "art_style"; when neither a package style nor a chosen style exists, one style is picked at random.
 #
-# IMAGES (current setup): Google Flow is OFF. Every scene image is made in the make job by the providers in this order:
-#   1. nvidia      NVIDIA FLUX 3 Image Klein (pipeline/nvidia_image.py), secret NVIDIA_API_KEY (optional NVIDIA_API_KEY_2 ... _6)
-#   2. cloudflare  Cloudflare Workers AI FLUX schnell (CF_ACCOUNT_ID / CF_API_TOKEN pairs)
-#   3. pollinations, hfspace  last free fallbacks
-#   Change the order with the repository variable SHORTS_IMAGE_ORDER (e.g. "cloudflare,nvidia,pollinations").
-#   Optional variables: NVIDIA_IMAGE_STEPS (default 16), NVIDIA_RPM (default 40 requests per minute per key), NVIDIA_RPM_MARGIN
-#   (default 2, so 38 per minute per key are used), NVIDIA_IMAGE_URL (self-hosted NIM instead of the hosted API).
+# IMAGES (current setup): Google Flow is OFF and NVIDIA is OFF. Every scene image is made in the make job by the providers in this order:
+#   1. cloudflare  Cloudflare Workers AI FLUX.2 [klein] 4B (CF_ACCOUNT_ID / CF_API_TOKEN pairs, prompt limit 2000 characters)
+#   2. pollinations, hfspace  last free fallbacks
+#   Change the order with the repository variable SHORTS_IMAGE_ORDER (e.g. "cloudflare,pollinations").
+#   NVIDIA image making is removed from this workflow: no NVIDIA key or setting is passed to the make job any more, and the word
+#   "nvidia" is dropped from the order even if the SHORTS_IMAGE_ORDER variable still names it.
 #
 # Jobs: prepare -> (flow_laptop / flow, both OFF) -> make.
 #   prepare:     GitHub-hosted, package runs only. Makes the voiceover and works out the word timing by FORCED ALIGNMENT of the known
@@ -573,11 +572,9 @@ jobs:
 
       - name: Check the image keys (names only, never the values)
         env:
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
         run: |
-          if [ -n "$NVIDIA_API_KEY" ]; then echo "NVIDIA_API_KEY is set: NVIDIA FLUX 3 Image Klein makes the images first"; else echo "::warning::Secret NVIDIA_API_KEY is not set, images go straight to Cloudflare"; fi
-          if [ -n "$CF_API_TOKEN" ]; then echo "Cloudflare is set as the second image source"; else echo "::warning::Secret CF_API_TOKEN is not set, Cloudflare is skipped"; fi
+          if [ -n "$CF_API_TOKEN" ]; then echo "CF_API_TOKEN is set: Cloudflare FLUX.2 [klein] 4B makes the images first"; else echo "::warning::Secret CF_API_TOKEN is not set, Cloudflare is skipped and only the free fallbacks make the images"; fi
 
       - name: Make the video and publish it
         id: make
@@ -601,16 +598,6 @@ jobs:
           HF_TOKEN_6: ${{ secrets.HF_TOKEN_6 }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           FISH_API_KEY: ${{ secrets.FISH_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          NVIDIA_API_KEY_2: ${{ secrets.NVIDIA_API_KEY_2 }}
-          NVIDIA_API_KEY_3: ${{ secrets.NVIDIA_API_KEY_3 }}
-          NVIDIA_API_KEY_4: ${{ secrets.NVIDIA_API_KEY_4 }}
-          NVIDIA_API_KEY_5: ${{ secrets.NVIDIA_API_KEY_5 }}
-          NVIDIA_API_KEY_6: ${{ secrets.NVIDIA_API_KEY_6 }}
-          NVIDIA_IMAGE_URL: ${{ vars.NVIDIA_IMAGE_URL }}
-          NVIDIA_IMAGE_STEPS: ${{ vars.NVIDIA_IMAGE_STEPS || '16' }}
-          NVIDIA_RPM: ${{ vars.NVIDIA_RPM || '40' }}
-          NVIDIA_RPM_MARGIN: ${{ vars.NVIDIA_RPM_MARGIN || '2' }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID_2: ${{ secrets.CF_ACCOUNT_ID_2 }}
@@ -630,10 +617,14 @@ jobs:
           BUFFER_YOUTUBE_CHANNEL_ID: ${{ vars.BUFFER_YOUTUBE_CHANNEL_ID || secrets.BUFFER_YOUTUBE_CHANNEL_ID }}
           BUFFER_INSTAGRAM_CHANNEL_ID: ${{ vars.BUFFER_INSTAGRAM_CHANNEL_ID || secrets.BUFFER_INSTAGRAM_CHANNEL_ID }}
           BUFFER_FACEBOOK_CHANNEL_ID: ${{ vars.BUFFER_FACEBOOK_CHANNEL_ID || secrets.BUFFER_FACEBOOK_CHANNEL_ID }}
-          IMAGE_PROVIDER_ORDER: ${{ vars.SHORTS_IMAGE_ORDER || 'nvidia,cloudflare,pollinations,hfspace' }}
+          IMAGE_PROVIDER_ORDER: ${{ vars.SHORTS_IMAGE_ORDER || 'cloudflare,pollinations,hfspace' }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: |
+          # NVIDIA image making is removed: drop "nvidia" from the order even if the SHORTS_IMAGE_ORDER variable still names it.
+          ORDER="$(printf '%s' "$IMAGE_PROVIDER_ORDER" | tr ',' '\n' | tr -d ' ' | grep -vix 'nvidia' | paste -sd, -)"
+          export IMAGE_PROVIDER_ORDER="${ORDER:-cloudflare,pollinations,hfspace}"
+          echo "Image provider order: $IMAGE_PROVIDER_ORDER"
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             export PACKAGE="$(cat jobs/package.json)"
           fi
