@@ -1,4 +1,5 @@
 {
+"_rerun": 2,
 "_instructions": [
 "FOR CLAUDE (ignored by the renderer): this _instructions key is the CURRENT working spec for writing a package. Where the docstring at the top of pipeline/package.py differs (its older reference rules), this key wins; the renderer logic is documented at the top of pipeline/image_fields.py. There are no progress or notes files in this repo, so do not look for or write any.",
 "Required: title, description, mood (motivational | emotional | neutral), scenes. Optional: hashtags, tags, hook (string or {line, focus}), art_style (label only), voice_style, random_bg, bgm, image_defaults, reference_sheets. Any other key, like this one or _character_bible, is ignored by the renderer.",
