@@ -14,9 +14,11 @@ name: Hindi Shorts
 #   NVIDIA image making is removed from this workflow: no NVIDIA key or setting is passed to the make job any more, and the word
 #   "nvidia" is dropped from the order even if the SHORTS_IMAGE_ORDER variable still names it.
 #
-# DEBUG ARTIFACT: the make job uploads "run-debug" (kept 14 days) after every run, also a failed one: every scene picture in full size with
-#   the text really sent and the references used (work/debug/scenes), every reference sheet with its description (work/debug/sheets,
-#   work/refs), and the package that was rendered. Download it from the run page to see what the model was given and what it made.
+# DEBUG ARTIFACTS (kept 14 days, uploaded after every run, also a failed one). Every picture is saved ONCE, as a high-quality JPEG
+#   (about 150-250 KB instead of a 1.5 MB PNG), next to a small json with the text really sent and the references used:
+#   run-debug-sheets   the reference sheets (sheets/<id>.jpg + .json) and the package that was rendered (package.json)
+#   run-debug-scenes   every scene picture (scenes/NN.jpg + NN.json)
+#   Two artifacts so each one is small enough to download and hand over on its own. Nothing is stored twice.
 #
 # Jobs: prepare -> (flow_laptop / flow, both OFF) -> make.
 #   prepare:     GitHub-hosted, package runs only. Makes the voiceover and works out the word timing by FORCED ALIGNMENT of the known
@@ -639,29 +641,63 @@ jobs:
           python pipeline/run_shorts.py
 
       # Everything the model was given and made, for the next round of improving prompts and instructions (also after a failed run).
-      - name: Collect the debug files
+      # Each picture is kept ONCE, as a high-quality JPEG: the lossless PNGs of the first version were about 1.5 MB each (50 MB for a run).
+      # work/refs is NOT copied: the reference sheets are already in work/debug/sheets, with their descriptions.
+      - name: Collect the debug files (JPEG, each picture once)
         if: always()
         continue-on-error: true
         env:
           PACKAGE_INPUT: ${{ inputs.package }}
         run: |
-          mkdir -p work/debug
+          mkdir -p work/debug/sheets work/debug/scenes
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
-            cp jobs/package.json work/debug/package.json
+            cp jobs/package.json work/debug/sheets/package.json
           elif [ -n "$PACKAGE_INPUT" ]; then
-            printf '%s' "$PACKAGE_INPUT" > work/debug/package.json
+            printf '%s' "$PACKAGE_INPUT" > work/debug/sheets/package.json
           fi
-          if [ -d work/refs ]; then mkdir -p work/debug/refs && cp -r work/refs/. work/debug/refs/; fi
-          echo "Debug files:"; find work/debug -type f | sort | head -100
+          python - <<'PY'
+          import os
+          from PIL import Image
+          root = 'work/debug'
+          done = 0
+          for folder in ('sheets', 'scenes'):
+              d = os.path.join(root, folder)
+              for name in sorted(os.listdir(d)):
+                  if not name.lower().endswith('.png'):
+                      continue
+                  src = os.path.join(d, name)
+                  dst = os.path.join(d, name[:-4] + '.jpg')
+                  try:
+                      Image.open(src).convert('RGB').save(dst, 'JPEG', quality=88, optimize=True)
+                      os.remove(src)
+                      done += 1
+                  except Exception as e:
+                      print('not converted', src, e)
+          print('pictures converted to JPEG:', done)
+          PY
+          echo "Debug files:"; du -sh work/debug/sheets work/debug/scenes || true
+          find work/debug -type f | sort | head -100
 
-      - name: Upload the debug files (scene pictures, reference sheets, sent texts, package)
+      - name: Upload the debug sheets (reference sheets and the package)
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: run-debug
-          path: work/debug
+          name: run-debug-sheets
+          path: work/debug/sheets
           if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload the debug scenes (scene pictures and sent texts)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-debug-scenes
+          path: work/debug/scenes
+          if-no-files-found: ignore
+          compression-level: 0
           retention-days: 14
 
       - name: Keep a copy as a release
