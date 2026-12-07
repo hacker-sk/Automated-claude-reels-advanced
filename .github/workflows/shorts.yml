@@ -14,6 +14,10 @@ name: Hindi Shorts
 #   NVIDIA image making is removed from this workflow: no NVIDIA key or setting is passed to the make job any more, and the word
 #   "nvidia" is dropped from the order even if the SHORTS_IMAGE_ORDER variable still names it.
 #
+# DEBUG ARTIFACT: the make job uploads "run-debug" (kept 14 days) after every run, also a failed one: every scene picture in full size with
+#   the text really sent and the references used (work/debug/scenes), every reference sheet with its description (work/debug/sheets,
+#   work/refs), and the package that was rendered. Download it from the run page to see what the model was given and what it made.
+#
 # Jobs: prepare -> (flow_laptop / flow, both OFF) -> make.
 #   prepare:     GitHub-hosted, package runs only. Makes the voiceover and works out the word timing by FORCED ALIGNMENT of the known
 #                script (falls back to Whisper timing, then to an estimate) and uploads them as the "flow-prep" artifact. The make job
@@ -633,6 +637,32 @@ jobs:
             export RENDER_SCRIPT="$PWD/render_hindi_flow.py"
           fi
           python pipeline/run_shorts.py
+
+      # Everything the model was given and made, for the next round of improving prompts and instructions (also after a failed run).
+      - name: Collect the debug files
+        if: always()
+        continue-on-error: true
+        env:
+          PACKAGE_INPUT: ${{ inputs.package }}
+        run: |
+          mkdir -p work/debug
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
+            cp jobs/package.json work/debug/package.json
+          elif [ -n "$PACKAGE_INPUT" ]; then
+            printf '%s' "$PACKAGE_INPUT" > work/debug/package.json
+          fi
+          if [ -d work/refs ]; then mkdir -p work/debug/refs && cp -r work/refs/. work/debug/refs/; fi
+          echo "Debug files:"; find work/debug -type f | sort | head -100
+
+      - name: Upload the debug files (scene pictures, reference sheets, sent texts, package)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-debug
+          path: work/debug
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Keep a copy as a release
         if: always() && steps.make.outputs.video_ready == 'true'
