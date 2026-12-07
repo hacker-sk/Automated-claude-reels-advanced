@@ -47,6 +47,11 @@ How it is wired, without changing the big renderer file:
   - install(rh) also wraps pipeline/nvidia_image._shapes so Qwen-Image gets the package negative as its own negative_prompt field.
 The reference sheets are read from the PACKAGE environment variable (the package JSON the workflow exports).
 
+DEBUG FILES (for the next round of improving prompts and instructions): every finished picture is saved in full size under work/debug and the
+workflow uploads that folder as the "run-debug" artifact (the reference sheets are also kept in work/refs):
+  work/debug/sheets/<id>.png + <id>.json    the reference sheet picture, its fields and its kind / label / take
+  work/debug/scenes/NN.png + NN.json        the scene picture, the package fields, the text really sent to Cloudflare, the references really used
+
 Environment (all optional):
   CF_IMAGE_MODEL   Cloudflare model id, default @cf/black-forest-labs/flux-2-klein-4b (set @cf/black-forest-labs/flux-1-schnell to go back)
   CF_PROMPT_MAX    longest prompt sent to Cloudflare in characters, default 2000. A longer prompt is cut at the last full sentence
@@ -471,6 +476,32 @@ def used_sheet_ids(field_list, meta):
     return used
 
 
+_SENT = {}    # scene number -> {'text', 'refs'} of what the Cloudflare provider really sent (kept for the debug files)
+
+
+def debug_dir(rh, *parts):
+    """work/debug/... folder, uploaded by the workflow as the "run-debug" artifact. Never raises."""
+    folder = os.path.join(getattr(rh, 'WORK', 'work'), 'debug', *parts)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        pass
+    return folder
+
+
+def save_debug(rh, name, im, info, folder_parts=('scenes',)):
+    """Saves one picture (png) and a small json next to it: the fields, the text really sent, the references used, the provider."""
+    try:
+        import json as _json
+        folder = debug_dir(rh, *folder_parts)
+        if im is not None:
+            im.convert('RGB').save(os.path.join(folder, name + '.png'))
+        with open(os.path.join(folder, name + '.json'), 'w', encoding='utf-8') as fh:
+            _json.dump(info, fh, ensure_ascii=False, indent=1, default=str)
+    except Exception as e:  # noqa
+        log('debug file not saved: ' + str(e)[:120])
+
+
 def make_sheets(rh, sheets, gen, order, n_scenes):
     """Makes every reference sheet once, before the scenes, with the normal providers. A sheet that cannot be made is skipped: the scenes
     that want it are then made from their text alone."""
@@ -500,6 +531,8 @@ def make_sheets(rh, sheets, gen, order, n_scenes):
             im.convert('RGB').save(os.path.join(folder, sid.replace('/', '_') + '.png'))
         except Exception:  # noqa
             pass
+        info = {'sheet': sid, 'provider': name, 'text': text, 'meta': _SHEET_META.get(sid), 'fields': f}
+        save_debug(rh, sid.replace('/', '_'), im, info, ('sheets',))
         rh.log('reference sheet "' + sid + '" ready via ' + str(name))
 
     with ThreadPoolExecutor(max_workers=3) as ex:
@@ -595,6 +628,8 @@ def cloudflare_provider(rh):
             text = body
         full = text
         text = _cut(full, limit)
+        _SENT[getattr(prompt, 'scene_no', None) or ('sheet:' + str(abs(hash(text)) % 10**8))] = {
+            'text': text, 'refs': [r2['id'] for r2 in used]}
         if len(text) < len(full):
             rh.log('cloudflare prompt cut from ' + str(len(full)) + ' to ' + str(len(text)) + ' characters')
         w, h = _cf_size(rh)
@@ -700,6 +735,10 @@ def install(rh):
                         _REFS[key] = png_bytes(im)
                 except Exception:  # noqa
                     pass
+                sent = _SENT.get(idx + 1) or {}
+                save_debug(rh, '%02d' % (idx + 1), im, {
+                    'scene': idx + 1, 'provider': name, 'fields': f, 'sent_text': sent.get('text'),
+                    'refs_sent': sent.get('refs'), 'prompt_text': str(prompt)})
             ev = _REF_EVENTS.get(key)
             if ev is not None:
                 ev.set()
