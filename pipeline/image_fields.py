@@ -41,6 +41,9 @@ from the description every reference carries, and the scene text then only has t
     text is long, a compact note is used; when even that does not fit, the last references are dropped one by one until it fits, so the
     2000 character limit never cuts the art style sentence. A ref_note written in the package is accepted but ignored: the note is built from
     the sheets; providers that take no reference images ignore refs.
+  - IMAGE NUMBERS IN THE TEXT (pipeline/ref_binding.py, wraps compose): the first mention of every figure, animal or object that has a reference
+    gets its image number behind it ("the river spirit (image 0), a tall blank white ..."), so the look, the name and the image sit in the same
+    clause. REF_BIND=off turns it off. REF_NOTE_SHORT=on uses the compact note instead of the full one (for an A/B run).
 
 How it is wired, without changing the big renderer file:
   - the picture prompt travels as a FieldPrompt: a str (the merged text, so every plain-text provider and every old code path works as before)
@@ -74,11 +77,14 @@ Environment (all optional):
   REF_MAX          most reference images in one picture, default 4 = the limit of the model (set 3 or 2 only to test a smaller number)
   REF_AUTO         off = do not attach a sheet the scene text names but the scene did not list, default on
   REF_SCENE_ANY    on = a "scene:N" reference may point at any earlier scene, default off (only the scene right before)
+  REF_BIND         off = no image numbers behind the first mention of each figure or object in the scene text, default on (pipeline/ref_binding.py)
+  REF_NOTE_SHORT   on = compact reference note instead of the full one, default off (pipeline/ref_binding.py)
 """
 import base64
 import io
 import os
 import re
+import sys
 import threading
 import time
 
@@ -860,4 +866,10 @@ def install(rh):
         patched += ', NVIDIA Qwen-Image negative field'
     except Exception as e:  # noqa
         log('NVIDIA field mapping not installed: ' + str(e)[:150])
+    try:
+        from pipeline import ref_binding
+        ref_binding.install(sys.modules[__name__])
+        patched += ', image numbers behind each figure in the scene text'
+    except Exception as e:  # noqa
+        log('reference binding not installed: ' + str(e)[:150])
     log('installed: ' + patched + '; plain-text models get the merged fields as one text')
