@@ -412,6 +412,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Free runner disk space
+        # The default runner disk is nearly full once the Python packages are installed; these folders are not needed here.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -429,7 +435,12 @@ jobs:
         run: bash pipeline/setup_ffmpeg.sh
 
       - name: Install Python packages
-        run: pip install -c constraints.txt -r requirements.txt gradio_client
+        # CPU-only torch first (same as the prepare job): the runner has no GPU, and the default torch wheel pulls several GB of CUDA
+        # packages that filled the disk ("No space left on device"). With torch already installed, pip skips the CUDA wheels.
+        run: |
+          pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu || echo "::warning::torch install failed"
+          pip install -c constraints.txt -r requirements.txt gradio_client
+          df -h /
 
       - name: Get voice, timing and prompts
         uses: actions/download-artifact@v4
