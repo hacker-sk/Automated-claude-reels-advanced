@@ -7,4 +7,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-last requested: 2026-12-04 16:55 IST, re-run of the failed long landscape video (English, prehistoric baby video, 104 scenes, 30 of 104 images already on Google Drive), continuing from the saved images, with the false-block fix, Nano Banana Lite, ZAPI delay 6-15 s, idle cursor drift, retry after every unusual-activity block, and the bigger time budget
+last requested: 2026-12-07 14:20 IST, re-run of the long landscape video (English, prehistoric baby video, 104 scenes, all 104 images already on Google Drive), only the make job failed last time (No space left on device), now fixed with CPU-only torch and freed runner disk
