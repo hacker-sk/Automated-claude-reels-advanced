@@ -1,13 +1,15 @@
 name: Sync BGM from Drive
 
 # Copies the background songs listed in music_hindi/music_manifest.json from the shared Google Drive folder
-# ("Bgm library for hindi reels", link sharing on) into music_hindi/ and commits them.
-# Runs when the manifest changes, or by hand: Actions > Sync BGM from Drive > Run workflow.
+# ("Bgm library for hindi reels", link sharing on) into music_hindi/, measures them (tempo, energy, intro, bar-aligned start:
+# pipeline/analyze_music.py) and commits songs and measurements.
+# Runs when the manifest or the analysis script changes, or by hand: Actions > Sync BGM from Drive > Run workflow.
 
 on:
   push:
     paths:
       - "music_hindi/music_manifest.json"
+      - "pipeline/analyze_music.py"
   workflow_dispatch:
 
 permissions:
@@ -20,12 +22,18 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Download the songs from Google Drive
         run: python3 pipeline/sync_music.py
+
+      - name: Measure the songs (tempo, energy, intro, start)
+        continue-on-error: true
+        run: |
+          pip install --quiet numpy scipy
+          python3 pipeline/analyze_music.py music_hindi
 
       - name: Commit the songs
         run: |
