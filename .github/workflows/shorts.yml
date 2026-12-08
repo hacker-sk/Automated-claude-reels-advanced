@@ -22,9 +22,11 @@ name: Hindi Shorts
 #
 # FLOW JOB FOR SHORTS (flow-batch/run_shorts_laptop.js): small batches of SHORTS_CHUNK = 5 pictures (a short has 10 to 30; the landscape runs
 #   have hundreds), a pause of SHORTS_PAUSE_MIN to SHORTS_PAUSE_MAX = 1.5 to 3 minutes between batches, one browser and one Flow tab for the whole
-#   run, every finished batch uploaded to Drive at once. Runner watch: the internet and the runner process are checked every 10 seconds; with no
-#   internet the job waits SHORTS_NET_WAIT_MIN = 5 minutes, then Flow is stopped (never left running in silence) and the make job makes the rest
-#   with the other providers from what is already on Drive. Repository variables with the same names change these settings.
+#   run, every finished batch uploaded to Drive at once. BLOCK RETRIES ("unusual activity") are as before (5 retries, 5-10 minute waits per
+#   batch): Flow often lets a picture or two through after each retry, and a batch that made any picture never stops the run. Runner watch: the
+#   internet and the runner process are checked every 10 seconds; with no internet the job waits SHORTS_NET_WAIT_MIN = 5 minutes, then Flow is
+#   stopped (never left running in silence) and the make job makes the rest with the other providers from what is already on Drive.
+#   Repository variables with the same names change these settings.
 #
 # DEBUG ARTIFACTS (kept 14 days, uploaded after every run, also a failed one). Every picture is saved ONCE, as a high-quality JPEG
 #   (about 150-250 KB instead of a 1.5 MB PNG), next to a small json with the text really sent and the references used:
@@ -199,7 +201,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode != 'cloudflare' && vars.FLOW_IMAGES != 'off' && vars.FLOW_RUNNER != 'cloud'
     runs-on: self-hosted
-    timeout-minutes: 100
+    timeout-minutes: 210
     outputs:
       drive_ok: ${{ steps.drive.outputs.verified }}
       drive_sub: ${{ steps.sub.outputs.name }}
@@ -289,7 +291,7 @@ jobs:
       - name: Run Flow, pass 1 (the scenes, in small batches)
         id: pass1
         continue-on-error: true   # the images that did finish are kept and uploaded; pass 2 and make fill the gaps
-        timeout-minutes: 60
+        timeout-minutes: 120
         working-directory: flow-batch
         env:
           PROMPTS_FILE: prompts/shorts_flow.json
@@ -302,7 +304,7 @@ jobs:
           SHORTS_PAUSE_MIN: ${{ vars.SHORTS_PAUSE_MIN || '1.5' }}
           SHORTS_PAUSE_MAX: ${{ vars.SHORTS_PAUSE_MAX || '3' }}
           SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
-          SHORTS_BUDGET_MIN: ${{ vars.SHORTS_BUDGET_MIN || '50' }}
+          SHORTS_BUDGET_MIN: ${{ vars.SHORTS_BUDGET_MIN || '110' }}
           SHORTS_DRIVE_SUB: ${{ steps.sub.outputs.name }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
@@ -338,7 +340,7 @@ jobs:
         id: pass2
         if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 60
         working-directory: flow-batch
         env:
           PROMPTS_FILE: prompts/shorts_flow_retry.json
@@ -347,9 +349,7 @@ jobs:
           FLOW_MODEL: ${{ vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_LAUNCH: live
           FLOW_URL: https://flow.google.com/
-          FLOW_STEP_LIMIT_MIN: "25"
-          FLOW_BLOCK_RETRIES: "2"
-          FLOW_BLOCK_WAITS: "3-5"
+          FLOW_STEP_LIMIT_MIN: "50"
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
         run: node -r ./use_profile_session.js run_flow_patched.js
