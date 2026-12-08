@@ -40,6 +40,13 @@
 //      120 s up to 20 min). Now every wait is drawn the same way: mostly between FLOW_BLOCK_WAIT_MIN (default 4) and FLOW_BLOCK_WAIT_MAX
 //      (default 10) minutes, and with the chance FLOW_BLOCK_WAIT_LONG_CHANCE (default 0.12) a longer one between that maximum and
 //      FLOW_BLOCK_WAIT_LONG_MAX (default 15) minutes. FLOW_BLOCK_WAITS and LONG_BLOCK_WAITS_S are not used on the laptop any more.
+//  13. CONTINUOUS INTERNET / GITHUB WATCH (2026-12-08, net_gate.js): a watcher process runs next to the Flow run, checks GitHub and Flow every
+//      10 s and writes every event (offline, online, previous run cut off) to long_debug/net_state.json. Before every session the run WAITS
+//      until both are reachable (LONG_NET_WAIT_MIN, default 600 minutes, the step timeout is the real cap). When the connection was lost
+//      during a session, that session is NOT counted as a Flow "unusual activity" block and NOT as a round without progress: the run waits for
+//      the connection and goes on with the images that are still missing. NET_WATCH=off switches the watcher off. A run that GitHub cut off
+//      (runner lost) is continued by the "Long Landscape Auto Resume" workflow, which re-runs the failed jobs; the images already on Drive
+//      and on the laptop are reused, so only the missing ones are made.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -101,6 +108,16 @@ const SLEEP_TO = [
   'function laptopWarmup() { laptopChunkNo += 1; return (laptopChunkNo > 1 && process.env.FLOW_LONG_WARMUP_EACH !== "true") ? "0" : (process.env.FLOW_COOLDOWN_IMAGES || ""); }',
   '// "1" = this batch continues in the Flow tab the previous batch left open (flow_tab_keep.js). Only after a healthy batch; call it AFTER laptopWarmup().',
   'function laptopReuse() { return (laptopChunkNo > 1 && !globalThis.__laptopFresh && process.env.FLOW_REUSE_TAB !== "off") ? "1" : "0"; }',
+  '// internet / GitHub watch (net_gate.js, item 13): true when the connection is down now or the watcher saw it go down after ts.',
+  'function netLostSince(ts) {',
+  '  try { if (cp.spawnSync(process.execPath, ["net_gate.js", "check"], { cwd: ROOT, stdio: "ignore" }).status !== 0) return true; } catch (e) {}',
+  '  try { const s = JSON.parse(fs.readFileSync(path.join(ROOT, "long_debug", "net_state.json"), "utf8")); return (s.events || []).some((e) => e.ev === "offline" && Date.parse(e.t) >= ts); } catch (e) { return false; }',
+  '}',
+  '// waits until GitHub and Flow are reachable (up to LONG_NET_WAIT_MIN minutes, default 600); gives up only after that.',
+  'function netGate(label) {',
+  '  const r = cp.spawnSync(process.execPath, ["net_gate.js", "wait"], { cwd: ROOT, stdio: "inherit" });',
+  '  if (r.status !== 0) { outOfTime = true; console.log("::warning::" + label + ": no internet within the wait limit (LONG_NET_WAIT_MIN) - stopping here, the images made so far are kept"); }',
+  '}',
   BLOCK_WAIT_FN
 ].join("\n");
 
@@ -135,13 +152,16 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "rescue leftovers, keep the profile folders", from: 'for (const d of ["downloads", "debug", "profile"]) rm(path.join(ROOT, d));', to: 'try { cp.spawnSync(process.execPath, ["recover_images.js"], { cwd: ROOT, stdio: "inherit" }); } catch (e) {}\n  for (const d of ["downloads", "debug"]) rm(path.join(ROOT, d));' },
   { name: "never touch Downloads", from: 'rm(path.join(os.homedir(), "Downloads"));', to: "// laptop: the Downloads folder is never touched" },
   { name: "cap the wait of one batch", from: "const waitMin = Math.max(10, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000));", to: "const waitMin = Math.max(10, Math.min(Math.max(90, list.length * 4), Math.floor((BUDGET_MS - (Date.now() - started)) / 60000)));" },
-  { name: "session command", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "-r", "./flow_tab_keep.js", "run_flow_patched_long.js"], {' },
+  { name: "session command (+ wait for the internet before it)", from: 'const r = cp.spawnSync("node", [FLOW_SCRIPT], {', to: 'const __sessStart = Date.now();\n  globalThis.__netLost = false;\n  netGate("before the session");\n  const r = cp.spawnSync("node", ["-r", "./use_profile_session.js", "-r", "./flow_tab_keep.js", "run_flow_patched_long.js"], {' },
   { name: "live mode + warm-up only in the first batch + same Flow tab", from: "FLOW_BLOCK_RETRIES: String(INSESSION) };", to: 'FLOW_BLOCK_RETRIES: String(INSESSION), FLOW_LAUNCH: "live", FLOW_COOLDOWN_IMAGES: laptopWarmup(), FLOW_KEEP_FLOW_TAB: "1", FLOW_REUSE_FLOW_TAB: laptopReuse(), FLOW_HISTORY: (laptopReuse() === "1" ? "off" : (process.env.FLOW_HISTORY || "")) };' },
   { name: "no pkill", from: 'try { cp.spawnSync("pkill", ["-f", "chrom"]); } catch (e) {}', to: "// laptop: the signed-in Chrome stays open between batches" },
-  { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
+  { name: "internet lost during the session is not a block", from: 'blocked = fs.existsSync(path.join(ROOT, "debug", "blocked-final.flag"));', to: 'blocked = fs.existsSync(path.join(ROOT, "debug", "blocked-final.flag"));\n  globalThis.__netLost = netLostSince(__sessStart);\n  if (globalThis.__netLost) { blocked = false; console.log("::warning::Internet / GitHub connection was lost during this session - not counted as a Flow block or as a round without progress. Waiting for it to come back, then the run goes on with the missing images."); netGate("after the session"); }' },
+  { name: "block only when no scene of the batch exists", from: "if (!blocked && !fatal && got === 0 && (warmBlocked || startDisabled)) {", to: "if (!blocked && !fatal && got === 0 && !globalThis.__netLost && !list.some((p) => have(p)) && (warmBlocked || startDisabled)) {" },
   { name: "save after every batch (upload is the background uploader's job)", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
   { name: "pause between batches", from: "runChunk(passNo, ci, miss.slice(i, i + CHUNK));", to: PAUSE_TO },
   { name: "random wait before an extra attempt after a block", from: "const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];", to: "const w = __blockWaitSec();" },
+  { name: "no progress does not count when the internet was lost", from: "if (!blocked && !fatal && !outOfTime && N - missing().length === before) {", to: "if (!blocked && !fatal && !outOfTime && !globalThis.__netLost && N - missing().length === before) {" },
+  { name: "a round lost to the internet is not counted", from: "rounds += 1;", to: "if (!globalThis.__netLost) rounds += 1;" },
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
 ], "run_long.js");
 
@@ -156,7 +176,18 @@ if (process.env.FLOW_SIDECAR !== "off") {
   } catch (e) { console.log("::warning::background uploader not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), every image saved within ~5 s and uploaded to Drive in the background every ~45 s)");
+// Continuous internet / GitHub watch (item 13): logs every offline / online event to long_debug/net_state.json and notes a cut-off previous run.
+if (process.env.NET_WATCH !== "off") {
+  try {
+    const nw = cp.spawn(process.execPath, ["net_gate.js", "watch"], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { NET_PARENT: String(process.pid), GITHUB_OUTPUT: "" }) });
+    process.on("exit", () => {
+      try { nw.kill(); } catch (e) {}
+      try { cp.spawnSync(process.execPath, ["net_gate.js", "end"], { cwd: ROOT, stdio: "ignore" }); } catch (e) {}   // only a run that ends by itself gets here
+    });
+  } catch (e) { console.log("::warning::internet watcher not started: " + String(e && e.message).slice(0, 120)); }
+}
+
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), every image saved within ~5 s and uploaded to Drive in the background every ~45 s, internet/GitHub watch " + (process.env.NET_WATCH === "off" ? "off" : "on (waits up to " + (process.env.LONG_NET_WAIT_MIN || "600") + " min)") + ")");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;

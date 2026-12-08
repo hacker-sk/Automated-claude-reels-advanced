@@ -1,0 +1,59 @@
+name: Long Landscape Auto Resume
+
+# Watches "Long Landscape Video". When a run ends FAILED and its home-laptop Flow job (job "flow") is the one that failed, the failed jobs are
+# re-run in the SAME run (gh run rerun --failed). The re-run waits in the queue until the laptop runner is online again, copies the images that
+# are already on Google Drive and on the laptop back, and makes only the missing ones, so it continues where the run was cut off.
+#   Cause 1: the Flow job was lost midway (laptop runner or GitHub connection lost, job ended before its last step) -> re-run at once.
+#   Cause 2: the job finished but images are still missing after all Flow retries ("unusual activity") -> re-run after a pause
+#            (LONG_AUTO_RERUN_DELAY_MIN, default 15). Switch this cause off with the variable LONG_AUTO_RERUN_BLOCKED = off.
+# Never re-runs a run that was cancelled by hand, or when prepare / make / upload failed (only the flow job counts).
+# Limit: LONG_AUTO_RERUN_MAX attempts in total (default 6). Switch everything off with the variable LONG_AUTO_RERUN = off.
+
+on:
+  workflow_run:
+    workflows: ["Long Landscape Video"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  resume:
+    if: github.event.workflow_run.conclusion == 'failure' && vars.LONG_AUTO_RERUN != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Decide and re-run the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          MAX: ${{ vars.LONG_AUTO_RERUN_MAX || '6' }}
+          BLOCKED_RERUN: ${{ vars.LONG_AUTO_RERUN_BLOCKED || 'on' }}
+          BLOCKED_DELAY_MIN: ${{ vars.LONG_AUTO_RERUN_DELAY_MIN || '15' }}
+        run: |
+          set -euo pipefail
+          if [ "$ATTEMPT" -ge "$MAX" ]; then
+            echo "::warning::Attempt $ATTEMPT of $MAX used, no more automatic re-runs. Run it by hand or raise LONG_AUTO_RERUN_MAX."
+            exit 0
+          fi
+          JOBS="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
+          FLOW="$(echo "$JOBS" | jq -r '[.jobs[] | select(.name=="flow")][0].conclusion // "none"')"
+          CHECK="$(echo "$JOBS" | jq -r '[.jobs[] | select(.name=="flow") | .steps[] | select(.name=="Check that every image exists")][0].conclusion // "none"')"
+          echo "flow job: $FLOW, image check step: $CHECK, attempt $ATTEMPT of $MAX"
+          if [ "$FLOW" != "failure" ]; then
+            echo "The flow job did not fail (prepare, make or upload failed, or it was cancelled): no automatic re-run."
+            exit 0
+          fi
+          if [ "$CHECK" = "failure" ]; then
+            echo "Cause: images are still missing after all Flow retries."
+            if [ "$BLOCKED_RERUN" = "off" ]; then echo "Re-run for this cause is switched off."; exit 0; fi
+            echo "Waiting $BLOCKED_DELAY_MIN min before the re-run (cooldown after the block)."
+            sleep $((BLOCKED_DELAY_MIN * 60))
+          else
+            echo "Cause: the Flow job was lost midway (laptop runner or GitHub connection lost)."
+          fi
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed
+          echo "Re-run requested (attempt $((ATTEMPT + 1)) of $MAX). It starts when the laptop runner is online."
