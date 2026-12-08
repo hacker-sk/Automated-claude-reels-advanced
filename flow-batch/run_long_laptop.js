@@ -12,8 +12,8 @@
 //   4. run_long.js's own submit retry is dropped: run_flow_patched.js already has a better one (reload Flow, settings again, fresh extension page).
 //   5. "No signed-in browser" / "Session expired" count as a setup problem: the run stops at once instead of repeating rounds.
 //   6. BATCHES WITH PAUSES (one run, one signed-in Chrome that stays open the whole time): the prompts are made in batches of LONG_CHUNK
-//      (the workflow default is 15). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (default 4)
-//      and FLOW_LONG_PAUSE_MAX (default 8) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
+//      (26 here, see item 14). After every batch except the last one the run waits a RANDOM time between FLOW_LONG_PAUSE_MIN (1.5)
+//      and FLOW_LONG_PAUSE_MAX (2.5) minutes - never more than 10 - and then starts the next batch. A pause is skipped when the time
 //      budget could not fit it plus another batch. FLOW_LONG_PAUSE_MIN=0 switches the pause off.
 //   7. NO IMAGE WAITS FOR THE END, AND NOTHING WAITS FOR THE UPLOAD: image_sidecar.js runs as its own process next to the Flow run. Every 5 s it
 //      copies each new finished image from downloads/ into long_images/ (recover_images.js, fast mode), and every ~45 s it uploads
@@ -23,7 +23,7 @@
 //      for the next session, and once at the start of the run, leftovers of failed / cancelled sessions are rescued too. Nothing is deleted. The
 //      workflow's final upload step still does the checked copy that allows the laptop files to be deleted. FLOW_SIDECAR=off switches the
 //      background uploader off.
-//   8. The Flow warm-up (2-3 throwaway images) runs only in the FIRST batch of this process; later batches skip it. Set
+//   8. The Flow warm-up (1 throwaway image) runs only in the FIRST batch of this process; later batches skip it. Set
 //      FLOW_LONG_WARMUP_EACH=true to warm up before every batch again.
 //   9. The wait for ONE batch is capped at max(90 min, 4 min per prompt of the batch) instead of the whole remaining budget.
 //  10. A batch is only a "block" when Flow really blocked it AND none of its scenes exist in long_images afterwards. Fix of 2026-12-04: the
@@ -35,11 +35,9 @@
 //      Flow tab open and the next batch continues in it: no reload, no history warm-up, no new Library, same project and collection.
 //      Flow is only loaded again when the previous batch was blocked (all its in-session retries used) or made no image, when the kept tab
 //      shows the unusual-activity notice or is gone, and in the first batch of every pass. FLOW_REUSE_TAB=off switches the reuse off.
-//  12. WAITS AFTER A BLOCK ARE RANDOM AND DO NOT GROW (2026-12-05): both the waits before the reloads inside a batch (run_flow.js, 5 retries)
-//      and the waits before the extra attempts of this run (run_long.js) used to get longer every time (1.5-2.5 min up to 10-15 min, or
-//      120 s up to 20 min). Now every wait is drawn the same way: mostly between FLOW_BLOCK_WAIT_MIN (default 4) and FLOW_BLOCK_WAIT_MAX
-//      (default 10) minutes, and with the chance FLOW_BLOCK_WAIT_LONG_CHANCE (default 0.12) a longer one between that maximum and
-//      FLOW_BLOCK_WAIT_LONG_MAX (default 15) minutes. FLOW_BLOCK_WAITS and LONG_BLOCK_WAITS_S are not used on the laptop any more.
+//  12. WAITS AFTER A BLOCK (2026-12-08): random, and short for the first tries. Inside a batch, retries 1 and 2 wait 2-3 minutes and
+//      retries 3 to 5 wait 5-7 minutes. Before an extra attempt of this run the wait is 4-6 minutes. FLOW_BLOCK_WAITS and
+//      LONG_BLOCK_WAITS_S are not used on the laptop.
 //  13. CONTINUOUS INTERNET / GITHUB WATCH (2026-12-08, net_gate.js): a watcher process runs next to the Flow run, checks GitHub and Flow every
 //      10 s and writes every event (offline, online, previous run cut off) to long_debug/net_state.json. Before every session the run WAITS
 //      until both are reachable (LONG_NET_WAIT_MIN, default 600 minutes, the step timeout is the real cap). When the connection was lost
@@ -47,6 +45,8 @@
 //      the connection and goes on with the images that are still missing. NET_WATCH=off switches the watcher off. A run that GitHub cut off
 //      (runner lost) is continued by the "Long Landscape Auto Resume" workflow, which re-runs the failed jobs; the images already on Drive
 //      and on the laptop are reused, so only the missing ones are made.
+//  14. FASTER TIMINGS (2026-12-08): batches of 26, pause 1.5-2.5 min, ZAPI random delay 5-15 s, 1 warm-up image, 20 s download settle.
+//      These values are set below and WIN over the workflow env and the repository variables FLOW_LONG_CHUNK / FLOW_LONG_PAUSE_*.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -54,6 +54,16 @@ const Module = require("module");
 
 const ROOT = __dirname;
 const read = (n) => fs.readFileSync(path.join(ROOT, n), "utf8").replace(/\r\n/g, "\n");
+
+// Item 14: set before any child process starts, so every batch gets them.
+Object.assign(process.env, {
+  LONG_CHUNK: "26",
+  FLOW_LONG_PAUSE_MIN: "1.5",
+  FLOW_LONG_PAUSE_MAX: "2.5",
+  FLOW_DELAY_MIN: "5",
+  FLOW_DELAY_MAX: "15",
+  FLOW_COOLDOWN_IMAGES: "1"
+});
 
 function patch(src, list, label) {
   for (const p of list) {
@@ -68,27 +78,27 @@ function patch(src, list, label) {
 }
 
 // Random wait after a block, in seconds (shared text for run_flow_patched_long.js and run_long.js, see item 12).
+// retry = number of the retry inside a batch; no retry number = extra attempt of this run.
 const BLOCK_WAIT_FN = [
-  'function __blockWaitSec() {',
-  '  const num = (v, d) => { const x = parseFloat(v); return isNaN(x) ? d : x; };',
-  '  const lo = Math.max(1, num(process.env.FLOW_BLOCK_WAIT_MIN, 4));',
-  '  const hi = Math.max(lo, num(process.env.FLOW_BLOCK_WAIT_MAX, 10));',
-  '  const longHi = Math.max(hi, num(process.env.FLOW_BLOCK_WAIT_LONG_MAX, 15));',
-  '  const chance = Math.min(1, Math.max(0, num(process.env.FLOW_BLOCK_WAIT_LONG_CHANCE, 0.12)));',
-  '  const long = longHi > hi && Math.random() < chance;',
-  '  return Math.round((long ? hi + Math.random() * (longHi - hi) : lo + Math.random() * (hi - lo)) * 60);',
+  'function __blockWaitSec(retry) {',
+  '  const r = !retry ? [4, 6] : retry <= 2 ? [2, 3] : [5, 7];',
+  '  return Math.round((r[0] + Math.random() * (r[1] - r[0])) * 60);',
   '}'
 ].join("\n");
 
-// Put into run_flow_patched_long.js just before it compiles the patched run_flow source: the 5 in-batch block retries wait a random time too.
+// Put into run_flow_patched_long.js just before it compiles the patched run_flow source: block retry waits and the shorter settle time.
 const FLOW_WAIT_TO = [
-  BLOCK_WAIT_FN.replace("function __blockWaitSec()", "global.__blockWaitSec = function ()").replace(/\}$/, "};"),
+  BLOCK_WAIT_FN.replace("function __blockWaitSec(retry)", "global.__blockWaitSec = function (retry)").replace(/\}$/, "};"),
   '{',
   '  const WAIT_OLD = "const waitMs = Math.round((w[0] + Math.random() * (w[1] - w[0])) * 1000);";',
   '  if (src.split(WAIT_OLD).length === 2) {',
-  '    src = src.replace(WAIT_OLD, () => "const waitMs = Math.round(global.__blockWaitSec() * 1000);");',
-  '    console.log("run_flow patch applied: random-block-waits (laptop, mostly 4-10 min, rarely up to 15)");',
+  '    src = src.replace(WAIT_OLD, () => "const waitMs = Math.round(global.__blockWaitSec(n) * 1000);");',
+  '    console.log("run_flow patch applied: random-block-waits (laptop, retries 1-2: 2-3 min, retries 3-5: 5-7 min)");',
   '  } else console.log("::warning::run_flow patch random-block-waits NOT applied (anchor not found exactly once)");',
+  '  const SETTLE_OLD = "cfg.settleSeconds * 1000";',
+  '  const settleN = src.split(SETTLE_OLD).length - 1;',
+  '  src = src.split(SETTLE_OLD).join("20 * 1000");',
+  '  console.log("run_flow patch applied: settle-20s (laptop long video, " + settleN + " places)");',
   '}',
   '// Compile the patched source as if it were run_flow.js itself (same __dirname, same require paths).'
 ].join("\n");
@@ -187,7 +197,7 @@ if (process.env.NET_WATCH !== "off") {
   } catch (e) { console.log("::warning::internet watcher not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), random block waits (mostly 4-10 min, rarely up to 15), every image saved within ~5 s and uploaded to Drive in the background every ~45 s, internet/GitHub watch " + (process.env.NET_WATCH === "off" ? "off" : "on (waits up to " + (process.env.LONG_NET_WAIT_MIN || "600") + " min)") + ")");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), ZAPI delay " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s, same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), block waits 2-3 min (retries 1-2) and 5-7 min (retries 3-5), every image saved within ~5 s and uploaded to Drive in the background every ~45 s, internet/GitHub watch " + (process.env.NET_WATCH === "off" ? "off" : "on (waits up to " + (process.env.LONG_NET_WAIT_MIN || "600") + " min)") + ")");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
