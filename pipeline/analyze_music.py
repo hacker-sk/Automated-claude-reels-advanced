@@ -7,11 +7,13 @@ and a bar-aligned start second between 10 and 20 s for songs longer than 90 s (a
 A song that is in the folder but has no entry in music_library.json gets a rough entry in music_library_auto.json (tags guessed from its
 energy and tempo, needs_review true) so a new upload is usable at once. Entries in music_library.json always win.
 Songs already analysed (same file size) are not analysed again. Run: python3 pipeline/analyze_music.py [folder]
+The script exits with an error (red step in Actions) when songs exist but none could be measured.
 """
 import json
 import os
 import subprocess
 import sys
+import traceback
 
 import numpy as np
 from scipy import signal
@@ -39,7 +41,8 @@ def fold_bpm(b):
 def measure(y):
     dur = len(y) / SR
     _, _, Z = signal.stft(y, fs=SR, nperseg=2048, noverlap=2048 - HOP, boundary=None, padded=False)
-    mag = np.abs(Z) + 1e-9
+    mag = np.abs(Z).astype(np.float32) + 1e-9
+    del Z
     freqs = np.linspace(0, SR / 2, mag.shape[0])
     fps = SR / HOP
     rms = np.sqrt((mag ** 2).mean(axis=0))
@@ -107,6 +110,7 @@ def auto_entry(name, a):
 
 
 def main(folder):
+    print('numpy', np.__version__, 'folder', os.path.abspath(folder))
     path = os.path.join(folder, 'music_analysis.json')
     try:
         with open(path, encoding='utf-8') as fh:
@@ -114,6 +118,8 @@ def main(folder):
     except Exception:  # noqa
         store = {}
     files = sorted(n for n in os.listdir(folder) if n.lower().endswith(AUDIO_EXT))
+    print('audio files found:', len(files))
+    failed = 0
     for n in files:
         size = os.path.getsize(os.path.join(folder, n))
         if store.get(n, {}).get('size') == size:
@@ -121,11 +127,13 @@ def main(folder):
         try:
             m = measure(decode(os.path.join(folder, n)))
         except Exception as e:  # noqa
-            print('could not analyse', n, str(e)[:120])
+            failed += 1
+            print('could not analyse', n, '->', repr(e)[:300])
+            traceback.print_exc()
             continue
         m['size'] = size
         store[n] = m
-        print('analysed', n, m)
+        print('analysed', n, m, flush=True)
     store = {n: store[n] for n in files if n in store}
     names = list(store)
     if names:
@@ -147,7 +155,9 @@ def main(folder):
     if auto or os.path.exists(apath):
         with open(apath, 'w', encoding='utf-8') as fh:
             json.dump({'about': 'Rough entries for songs that are not in music_library.json yet (made from the measured sound only). Add a real entry to music_library.json and this one is ignored.', 'songs': auto}, fh, ensure_ascii=False, indent=1)
-    print('analysed songs:', len(store), '| rough new entries:', len(auto))
+    print('analysed songs:', len(store), '| failed:', failed, '| rough new entries:', len(auto))
+    if files and not store:
+        sys.exit('no song could be measured, see the errors above')
 
 
 if __name__ == '__main__':
