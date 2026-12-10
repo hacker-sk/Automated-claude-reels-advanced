@@ -9,5 +9,14 @@
   "package_file": "01-gandhari-shraap.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:12:39Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "Instagram": "6b1ace4cc242fbdc9243c3b8",
+    "Facebook": "6b1ace4f7db8a2ca32ec904d"
+  },
+  "posted_at": "2026-12-10T16:07:35Z",
+  "errors": [
+    "YouTube: You have already scheduled the maximum number of posts YouTube allows in a day (3). Please consider scheduling this post for another day."
+  ],
+  "warnings": []
 }
