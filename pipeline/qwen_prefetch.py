@@ -7,10 +7,12 @@ pictures go to QWEN_CACHE_DIR (pipeline/qwen_cache.py). When the renderer reache
 from there, or waits for it if the worker is still on it. So the container gets one long stream of requests instead of short bursts with
 minutes of video work in between, and the 20-second scaledown does not shut it down between reels.
 
-It sends exactly what the renderer would send (pipeline/qwen_modal.build_body on the scene's image_prompt of the molded, parsed package).
-A picture it cannot make is marked failed and the renderer makes it itself (Qwen live, then Cloudflare and the other fallbacks), so a
-prefetch problem never costs a reel. The worker stops when the stop file appears (run_batch.sh writes it at the end) and starts no new reel
-after BATCH_DEADLINE (epoch seconds, the batch's time budget).
+It sends exactly what the renderer would send (pipeline/qwen_modal.build_body on the scene's image_prompt of the molded, parsed package, with
+the scene's own negative: image negative, else image_defaults negative). If the renderer builds a different negative the cache key differs and
+the renderer simply makes that picture itself. Every picture is also kept under QWEN_CACHE_DIR/debug/<reel>/scene-NN.png (+ json) for the
+artifact qwen-pictures. A picture it cannot make is marked failed and the renderer makes it itself (Qwen live, then Cloudflare and the other
+fallbacks), so a prefetch problem never costs a reel. The worker stops when the stop file appears (run_batch.sh writes it at the end) and
+starts no new reel after BATCH_DEADLINE (epoch seconds, the batch's time budget).
 Environment: QWEN_CACHE_DIR (required), QWEN_PREFETCH_W / QWEN_PREFETCH_H (default 1024 x 1024, the square reel layout), the QWEN_* values.
 """
 import glob
@@ -49,6 +51,15 @@ def molded(raw):
     return raw
 
 
+def scene_negative(sc, defaults):
+    """The story-specific negative of one scene: its own image negative, else image_defaults negative; '' when none."""
+    for src in (sc.get('image') if isinstance(sc, dict) else None, sc.get('image_fields') if isinstance(sc, dict) else None, defaults):
+        n = qwen_modal.package_negative(src)
+        if n:
+            return n
+    return ''
+
+
 def main():
     d = qwen_cache.cache_dir()
     if not d:
@@ -82,16 +93,18 @@ def main():
             seen.add(sig)
             name = os.path.basename(f)
             try:
-                scenes = package.parse(molded(raw))['scenes']
+                pkg = package.parse(molded(raw))
+                scenes = pkg['scenes']
             except Exception as e:  # noqa
                 log(name + ': package not readable here (' + str(e)[:150] + '), the renderer handles it')
                 continue
+            defaults = pkg.get('image_defaults') if isinstance(pkg, dict) else None
             jobs = []
             for i, sc in enumerate(scenes):
                 text = sc.get('image_prompt') if isinstance(sc, dict) else None
                 if not isinstance(text, str) or not text.strip():
                     continue
-                body, s = qwen_modal.build_body(text, gw, gh)
+                body, s = qwen_modal.build_body(text, gw, gh, scene_negative(sc, defaults))
                 k = qwen_cache.key(body)
                 jobs.append((i + 1, k, body, s))
                 if not os.path.exists(qwen_cache.path(d, k, '.png')):
@@ -123,6 +136,7 @@ def main():
                 tmp = png + '.tmp'
                 im.save(tmp, 'PNG')
                 os.replace(tmp, png)
+                qwen_modal.save_debug(im, body, s, '%s/scene-%02d' % (os.path.splitext(name)[0], n), 'prefetch')
                 made += 1
                 log('%s scene %d ready' % (name, n))
             except qwen_modal.Refused as e:
