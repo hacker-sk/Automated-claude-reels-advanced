@@ -6,6 +6,9 @@
 #     so nothing is lost if the run is stopped later. A failed reel: package -> jobs/batch_failed/, the batch goes on.
 #   - Time budget BATCH_BUDGET_MIN (default 300 min): when it is used up, the rest stays in jobs/batch/ and the run starts a new
 #     run of itself to finish them.
+#   - PICTURES RUN AHEAD: pipeline/qwen_prefetch.py runs in the background for the whole batch and makes the Qwen pictures of every
+#     reel without pauses, while this loop voices, times and assembles the reels one by one. The renderer takes the finished pictures
+#     from QWEN_CACHE_DIR (or waits for the one being made), so the GPU container never sits idle during video work.
 set -uo pipefail
 shopt -s nullglob
 
@@ -19,6 +22,18 @@ echo "Image provider order: $IMAGE_PROVIDER_ORDER"
 stamp="$(date -u +%Y%m%d%H%M)"
 deadline=$(( $(date +%s) + ${BATCH_BUDGET_MIN:-300} * 60 ))
 made=(); failed=(); left=0
+
+export QWEN_CACHE_DIR="$PWD/.qwen_cache"
+export BATCH_DEADLINE="$deadline"
+rm -rf "$QWEN_CACHE_DIR"; mkdir -p "$QWEN_CACHE_DIR"
+python pipeline/qwen_prefetch.py &
+PREFETCH_PID=$!
+stop_prefetch() {
+  touch "$QWEN_CACHE_DIR/stop"
+  for i in $(seq 1 30); do kill -0 "$PREFETCH_PID" 2>/dev/null || return 0; sleep 2; done
+  kill "$PREFETCH_PID" 2>/dev/null || true
+}
+trap stop_prefetch EXIT
 
 push_main() {
   for i in 1 2 3 4 5; do
@@ -58,6 +73,9 @@ while :; do
   git commit -q -m "Shorts batch: $base $( $ok && echo ready || echo failed ) [skip ci]"
   push_main || true
 done
+
+stop_prefetch
+trap - EXIT
 
 {
   echo "## Shorts Batch"
