@@ -1,6 +1,6 @@
 {
   "_about": "Qwen Modal picture settings, read by pipeline/qwen_modal.py. Change only the value of \"mode\" (or set the env QWEN_MODE). quality = no LoRA, richest pictures, about 48 s each; fast = Lightning 8-step LoRA alone, about 7 s each; toon = the saved Toon-Tacular + Lightning stack with trigger t00n, about 7 s each. prefix \"\" = no trigger word.",
-  "mode": "quality",
+  "mode": "fast",
   "modes": {
     "quality": {"lora": "off", "steps": 30, "cfg": 4.0, "prefix": ""},
     "fast": {"lora": "speed", "steps": 8, "cfg": 1.0, "prefix": ""},
