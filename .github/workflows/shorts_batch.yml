@@ -10,7 +10,9 @@ name: Shorts Batch
 # not start a second container: the running batch pulls main before every reel and makes the new packages too. The waiting run
 # that the push queued then finds jobs/batch/ empty and ends in seconds.
 # Image mode: the packages are molded for the open-weight models like the Flow fallback (pipeline/image_mode.py cloudflare); the
-# Qwen mode (toon / quality / fast) comes from pipeline/qwen_settings.json as usual. No Flow laptop. See jobs/batch/README.md.
+# Qwen mode (toon / quality / balanced / fast) comes from pipeline/qwen_settings.json as usual. No Flow laptop. See jobs/batch/README.md.
+# DEBUG PICTURES: the last step uploads every picture Qwen made (with a json of its prompt, negative prompt, mode, steps, guidance and
+# seed) as the artifact "qwen-pictures", even when the run failed.
 
 on:
   push:
@@ -124,3 +126,13 @@ jobs:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: bash pipeline/run_batch.sh
+
+      - name: Upload every Qwen picture (debug)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen-pictures
+          path: .qwen_cache/debug
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
