@@ -3,7 +3,7 @@
 
 Used only by the Shorts Batch workflow, which sets QWEN_CACHE_DIR. Without it nothing here does anything and the provider works as before.
 
-A picture is keyed by what decides it (prompt text, size, steps, guidance, LoRA), not by the seed. Files in QWEN_CACHE_DIR per key:
+A picture is keyed by what decides it (prompt text, negative prompt, size, steps, guidance, LoRA), not by the seed. Files in QWEN_CACHE_DIR per key:
   <key>.plan   the worker will make this picture (written for every scene of every known reel as soon as the worker reads the package)
   <key>.png    the finished picture (written atomically)
   <key>.fail   the worker could not make it: the renderer makes it itself (Qwen live, then the fallback providers)
@@ -16,7 +16,7 @@ import json
 import os
 import time
 
-KEY_FIELDS = ('prompt', 'size', 'num_inference_steps', 'guidance_scale', 'lora_enabled', 'lora_repo_id', 'lora_strength')
+KEY_FIELDS = ('prompt', 'negative_prompt', 'size', 'num_inference_steps', 'guidance_scale', 'lora_enabled', 'lora_repo_id', 'lora_strength')
 
 
 def cache_dir():

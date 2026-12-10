@@ -1,8 +1,9 @@
 {
-  "_about": "Qwen Modal picture settings, read by pipeline/qwen_modal.py. Change only the value of \"mode\" (or set the env QWEN_MODE). quality = no LoRA, richest pictures, about 48 s each; fast = Lightning 8-step LoRA alone, about 7 s each; toon = the saved Toon-Tacular + Lightning stack with trigger t00n, about 7 s each. prefix \"\" = no trigger word.",
+  "_about": "Qwen Modal picture settings, read by pipeline/qwen_modal.py. Change only the value of \"mode\" (or set the env QWEN_MODE). quality = no LoRA, 30 steps, guidance 4.0, richest, about 48 s each; balanced = no LoRA, 20 steps, guidance 3.5, about 32 s each (UNTESTED); fast = Lightning 8-step LoRA alone, about 7 s each; toon = the saved Toon-Tacular + Lightning stack with trigger t00n, about 7 s each. prefix \"\" = no trigger word. NEGATIVE PROMPT: the API only uses a negative prompt when guidance is above 1.0 (quality, balanced); a Lightning LoRA needs guidance 1.0 and at most 12 steps (the API refuses anything else with HTTP 422, so the code clamps it), so fast and toon never send one. The \"negative\" of a mode is a generic list of picture malformations; it is added BEHIND the package's own image_defaults.negative / scene negative (story-specific, written by Claude) and replaces the API's built-in default negative. It must never contain a body type or trait that some story may need.",
   "mode": "fast",
   "modes": {
-    "quality": {"lora": "off", "steps": 30, "cfg": 4.0, "prefix": ""},
+    "quality": {"lora": "off", "steps": 30, "cfg": 4.0, "prefix": "", "negative": "blurry, low resolution, distorted or melted faces, deformed hands, extra or fused fingers, extra limbs, warped anatomy, oversaturated, over-smoothed, messy composition, garbled text, watermark"},
+    "balanced": {"lora": "off", "steps": 20, "cfg": 3.5, "prefix": "", "negative": "blurry, low resolution, distorted or melted faces, deformed hands, extra or fused fingers, extra limbs, warped anatomy, oversaturated, over-smoothed, messy composition, garbled text, watermark"},
     "fast": {"lora": "speed", "steps": 8, "cfg": 1.0, "prefix": ""},
     "toon": {"lora": "saved", "steps": 8, "cfg": 1.0, "prefix": "t00n"}
   }
