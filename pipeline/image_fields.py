@@ -9,6 +9,12 @@ optional negative. Every image model gets those fields in the form it takes:
   - a model that takes SEVERAL FIELDS (Qwen-Image: prompt + negative_prompt) gets the merged text and the other fields as their own
     request fields (the package negative is added in front of the provider's default negative prompt).
 
+PROMPT LENGTH (v2): a package scene may be as long as the picture needs, up to CF_PROMPT_MAX = 3500 characters of merged text (pipeline/package.py
+stops the run above that). Qwen-Image gets the whole text. Cloudflare FLUX.2 klein takes at most CF_SEND_MAX = 2000, so the text is TRIMMED just
+before it is sent there (trim_text): the mood goes first, then the setting and the light are shortened sentence by sentence and clause by clause;
+framing, characters, action and the art style sentence are kept. Only if even that is not enough, the head of the text is cut at a sentence end
+and the style sentence is put back at the end. The authored package is never changed.
+
 REFERENCE IMAGES (Cloudflare FLUX.2 klein takes up to 4, as input_image_0 .. input_image_3, each smaller than 512 px on a side).
 How klein uses them: the API has ONE text field. A reference image has no text of its own, so the prompt is the only place that says what each
 image is for ("Image 0 is ..., image 1 is ..."; images are numbered from 0 in the order they are sent). Without that sentence the model copies
@@ -38,9 +44,9 @@ from the description every reference carries, and the scene text then only has t
     A scene that waits for an earlier scene picture starts when that picture is ready (the other scenes keep running meanwhile).
   - the REFERENCE NOTE is put in front of the text: "Image 0 is the guide: take only its look (face, body shape, clothes). Image 1 is the forest:
     take only the look of the place (trees, ground, colors). The pose, action, place and number of figures come from the text below." When the
-    text is long, a compact note is used; when even that does not fit, the last references are dropped one by one until it fits, so the
-    2000 character limit never cuts the art style sentence. A ref_note written in the package is accepted but ignored: the note is built from
-    the sheets; providers that take no reference images ignore refs.
+    text is long, a compact note is used; when even that does not fit, the last references are dropped one by one until it fits. The scene text
+    is trimmed (see PROMPT LENGTH) to leave room for the note, so the references are kept and the art style sentence is never cut. A ref_note
+    written in the package is accepted but ignored: the note is built from the sheets; providers that take no reference images ignore refs.
   - IMAGE NUMBERS IN THE TEXT (pipeline/ref_binding.py, wraps compose): the first mention of every figure, animal or object that has a reference
     gets its image number behind it ("the river spirit (image 0), a tall blank white ..."), so the look, the name and the image sit in the same
     clause. REF_BIND=off turns it off. REF_NOTE_SHORT=on uses the compact note instead of the full one (for an A/B run).
@@ -59,7 +65,7 @@ The reference sheets are read from the PACKAGE environment variable (the package
 DEBUG FILES (for the next round of improving prompts and instructions): every finished picture is saved under work/debug and the workflow
 uploads that folder as the "run-debug-sheets" and "run-debug-scenes" artifacts:
   work/debug/sheets/<id>.png + <id>.json    the reference sheet picture, its fields and its kind / label / take
-  work/debug/scenes/NN.png + NN.json        the scene picture, the package fields, the text really sent to Cloudflare and the REFERENCE RECORD:
+  work/debug/scenes/NN.png + NN.json        the scene picture, the package fields, the text really sent (after any trimming) and the REFERENCE RECORD:
       refs_requested   what the package listed
       refs_auto_added  what the renderer added because the text names it
       refs_dropped     what was left out and why (group sheet, not the scene right before, not available, over the 4 image limit)
@@ -69,8 +75,7 @@ uploads that folder as the "run-debug-sheets" and "run-debug-scenes" artifacts:
 
 Environment (all optional):
   CF_IMAGE_MODEL   Cloudflare model id, default @cf/black-forest-labs/flux-2-klein-4b (set @cf/black-forest-labs/flux-1-schnell to go back)
-  CF_PROMPT_MAX    longest prompt sent to Cloudflare in characters, default 2000. A longer prompt is cut at the last full sentence
-                   that fits.
+  CF_PROMPT_MAX    longest text sent to Cloudflare in characters, default 2000 (CF_SEND_MAX). A longer scene text is trimmed, see PROMPT LENGTH.
   CF_STEPS         steps for the JSON model flux-1-schnell only, default 6 (the FLUX.2 klein models are fixed at 4)
   REF_SIDE         longest side in pixels of a reference image, default 480 (Cloudflare takes less than 512)
   REF_WAIT         seconds a scene waits for an earlier scene picture it uses as a reference, default 420
@@ -96,7 +101,8 @@ SHEET_KEYS = ('kind', 'label', 'take', 'aka')        # description of a referenc
 NON_TEXT = (NEGATIVE_KEY, REFS_KEY, REF_NOTE_KEY) + SHEET_KEYS   # fields that are never merged into the prompt text
 MAX_REFS = 4
 CF_DEFAULT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b'
-CF_PROMPT_MAX = 2000
+CF_PROMPT_MAX = 3500   # the longest merged text of one scene a package may carry (pipeline/package.py reads this name as IMAGE_MAX)
+CF_SEND_MAX = 2000     # the most Cloudflare FLUX.2 klein gets: a longer scene text is trimmed before it is sent there (trim_text)
 KINDS = ('character', 'animal', 'object', 'place')
 SUBJECT_KINDS = ('character', 'animal', 'object')
 NOT_FOUND = 10 ** 6
@@ -380,7 +386,7 @@ def build_note(refs, compact=False):
 def compose(body, refs, limit):
     """(text to send, references to send): the reference note in front of the scene text, in its full form when it fits, else compact; when the
     note does not fit with all the references, the last reference is dropped and it is tried again, so no reference is sent without its note
-    and the 2000 character cut never takes the art style sentence."""
+    and the cut never takes the art style sentence."""
     for n in range(len(refs), 0, -1):
         part = refs[:n]
         for compact in (False, True):
@@ -391,8 +397,8 @@ def compose(body, refs, limit):
 
 
 def sent_len(fields, sheets=None):
-    """Characters sent to a model that takes reference images: the merged text plus the reference note that goes in front of it (the note is
-    built the way the renderer builds it when every reference is available; compact when the full note does not fit)."""
+    """Characters of the merged text plus the reference note that goes in front of it (the note is built the way the renderer builds it when
+    every reference is available; compact when the full note does not fit). pipeline/package.py checks this against CF_PROMPT_MAX."""
     body = merge(fields)
     items = parse_ref_items(fields.get(REFS_KEY))
     if sheets is None:
@@ -619,10 +625,11 @@ def cf_model():
 
 
 def cf_prompt_max():
+    """The most characters sent to Cloudflare (CF_SEND_MAX, or the env CF_PROMPT_MAX)."""
     try:
-        return max(200, int(os.environ.get('CF_PROMPT_MAX') or CF_PROMPT_MAX))
+        return max(200, int(os.environ.get('CF_PROMPT_MAX') or CF_SEND_MAX))
     except ValueError:
-        return CF_PROMPT_MAX
+        return CF_SEND_MAX
 
 
 def _cut(text, limit):
@@ -632,6 +639,54 @@ def _cut(text, limit):
     head = text[:limit]
     i = max(head.rfind('. '), head.rfind('! '), head.rfind('? '))
     return head[:i + 1] if i > limit * 0.6 else head
+
+
+def _keep(text, unit, n):
+    """The first n sentences ('s') or the first n comma clauses ('c') of a text."""
+    if unit == 's':
+        parts = [p for p in re.split(r'(?<=[.!?])\s+', text.strip()) if p]
+        return ' '.join(parts[:n])
+    parts = [p.strip() for p in re.split(r',\s*', text.rstrip('. ')) if p.strip()]
+    return ', '.join(parts[:n]) + '.'
+
+
+def trim_text(fields, limit):
+    """The merged text of a scene made to fit `limit` characters for a model that takes less than the package carries (Cloudflare klein).
+    The core of the picture is kept whole: framing, characters, action and the art style sentence. Only the extras are cut, in this order:
+    the mood, then the setting and the light (sentence by sentence, then clause by clause), then the light and the setting altogether. If the
+    core alone is still too long, the head of the text is cut at a sentence end and the style sentence is put back at the end."""
+    f = dict(fields)
+    if len(merge(f)) <= limit:
+        return merge(f)
+    f.pop('mood', None)
+    steps = (('setting', 's', 2), ('light', 's', 1), ('setting', 's', 1), ('setting', 'c', 4), ('light', 'c', 2),
+             ('setting', 'c', 2), ('setting', 'c', 1))
+    for field, unit, n in steps:
+        if len(merge(f)) <= limit:
+            break
+        if f.get(field):
+            f[field] = _keep(f[field], unit, n)
+    for field in ('light', 'setting'):
+        if len(merge(f)) > limit:
+            f.pop(field, None)
+    if len(merge(f)) <= limit:
+        return merge(f)
+    style = f.pop('style', '')
+    head = merge(f)
+    room = limit - (len(_sentence(style)) + 1 if style else 0)
+    return (_cut(head, max(room, 0)) + (' ' + _sentence(style) if style else '')).strip()
+
+
+def fit_body(body, fields, limit):
+    """The prompt text `body` (the merged fields, maybe with a style prefix in front) made to fit `limit` characters. A scene with fields is
+    trimmed with trim_text (core and style kept); any other text is cut at the last full sentence."""
+    if len(body) <= limit:
+        return body
+    merged = merge(fields) if fields else ''
+    if merged and body.endswith(merged):
+        prefix = body[:len(body) - len(merged)]
+        return prefix + trim_text(fields, max(200, limit - len(prefix)))
+    return _cut(body, limit)
 
 
 def _cf_size(rh):
@@ -708,8 +763,12 @@ def cloudflare_provider(rh):
         body = model_input(model, prompt)['prompt']
         limit = cf_prompt_max()
         blobs, used = None, []
+        original_len = len(body)
         if scene_no and 'flux-2' in model:
             refs = pick_refs(fields, scene_no, rh=rh)
+            # leave room for the reference note, so the references are kept and the art style sentence is never cut
+            room = limit - ((len(build_note(refs)) + 1) if refs else 0)
+            body = fit_body(body, fields, max(200, room))
             text, used = compose(body, refs, limit)
             if refs and len(used) < len(refs):
                 rh.log('reference note does not fit the ' + str(limit) + ' character limit: sending ' + str(len(used)) + ' of ' + str(len(refs)) +
@@ -718,7 +777,10 @@ def cloudflare_provider(rh):
                 plan.setdefault('refs_dropped', []).extend(r2['id'] + ' (note too long for the character limit)' for r2 in refs[len(used):])
             blobs = [r['blob'] for r in used] or None
         else:
-            text = body
+            text = fit_body(body, fields, limit)
+        if len(body) < original_len:
+            rh.log('cloudflare prompt trimmed from ' + str(original_len) + ' to ' + str(len(body)) +
+                   ' characters (mood and setting shortened, core scene and style kept)')
         full = text
         text = _cut(full, limit)
         _SENT[scene_no or ('sheet:' + str(abs(hash(text)) % 10**8))] = {
@@ -845,7 +907,7 @@ def install(rh):
 
     rh.make_images = make_images
     rh.generate_image = generate_image
-    patched = 'Cloudflare ' + cf_model().split('/')[-1] + ' (prompt limit ' + str(cf_prompt_max()) + ' characters, up to ' + \
+    patched = 'Cloudflare ' + cf_model().split('/')[-1] + ' (text trimmed to ' + str(cf_prompt_max()) + ' characters when longer, up to ' + \
         str(ref_cap()) + ' reference images chosen by what the scene needs, with a built note)'
     try:
         from pipeline import nvidia_image as nv
