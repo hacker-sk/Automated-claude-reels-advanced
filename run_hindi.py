@@ -9,6 +9,7 @@ job makes it. Forced-alignment-first word timing is installed from there too.
 pipeline/look_patch.py switches the look and sound by payload: black background unless random_bg, small captions under the square, no music unless bgm.
 pipeline/thumb_frame.py adds the thumbnail (THUMB_DIR) as a 0.3 second silent last frame right before the upload and writes its position for Buffer.
 pipeline/nvidia_image.py adds the 'nvidia' image provider (FLUX 3 Image Klein); it is used when HINDI_IMAGE_ORDER names it.
+pipeline/qwen_modal.py adds the 'qwenmodal' image provider (Qwen-Image-2512 on the own Modal API); it is used when HINDI_IMAGE_ORDER names it.
 pipeline/image_fields.py feeds every image model the scene's image fields in the form it takes (plain text: the fields merged into one text;
 separate fields: sent as they are) and makes the 'cloudflare' provider use FLUX.2 [klein] 4B (CF_IMAGE_MODEL).
 """
@@ -47,6 +48,11 @@ if __name__ == '__main__':
         nvidia_image.install(rh)                  # 'nvidia' image provider (FLUX 3 Image Klein), used when the image order names it
     except Exception as e:  # noqa
         print('[run_hindi] NVIDIA image provider not installed, the other providers make the images: ' + str(e)[:200], flush=True)
+    try:
+        from pipeline import qwen_modal
+        qwen_modal.install(rh)                    # 'qwenmodal' image provider (Qwen-Image-2512 on Modal), used when the image order names it
+    except Exception as e:  # noqa
+        print('[run_hindi] Qwen Modal image provider not installed, the other providers make the images: ' + str(e)[:200], flush=True)
     try:
         from pipeline import image_fields
         image_fields.install(rh)                  # image fields per model (text or separate fields); Cloudflare = FLUX.2 [klein] 4B
