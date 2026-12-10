@@ -1,0 +1,77 @@
+name: Reel Scheduler
+
+# Posts the reels the Shorts Batch workflow made (reels/ready/*.json, Google Drive links) to Buffer, ONE per run, at most one every
+# REEL_GAP_HOURS (default 2), never from REEL_QUIET_START to REEL_QUIET_END India time (default 22 to 7, i.e. 10 PM to 7 AM IST).
+# Buffer gets the normal post time (now + 1 minute). Logic: pipeline/reel_scheduler.py. State: state/reel_schedule.json.
+# Checks every hour at 2 minutes past the hour IST (32 past in UTC). GitHub often starts scheduled runs 5-15 minutes late.
+# Run it by hand with "post now" to post the next ready reel at once (skips the gap and the quiet hours).
+# Repository variables (optional): REEL_GAP_HOURS, REEL_QUIET_START, REEL_QUIET_END.
+
+on:
+  schedule:
+    - cron: "32 * * * *"
+  workflow_dispatch:
+    inputs:
+      post_now:
+        description: "Post the next ready reel now (ignores the 2-hour gap and the quiet hours)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reel-scheduler
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Anything to post?
+        id: any
+        run: |
+          n=$(ls reels/ready/*.json 2>/dev/null | wc -l)
+          echo "Ready reels: $n"
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        if: steps.any.outputs.n != '0'
+        with:
+          python-version: "3.11"
+
+      - name: Post the next reel when its slot has come
+        id: post
+        if: steps.any.outputs.n != '0'
+        env:
+          POST_NOW: ${{ inputs.post_now }}
+          REEL_GAP_HOURS: ${{ vars.REEL_GAP_HOURS || '2' }}
+          REEL_QUIET_START: ${{ vars.REEL_QUIET_START || '22' }}
+          REEL_QUIET_END: ${{ vars.REEL_QUIET_END || '7' }}
+          BUFFER_TOKEN: ${{ secrets.BUFFER_TOKEN }}
+          BUFFER_YOUTUBE_CHANNEL_ID: ${{ vars.BUFFER_YOUTUBE_CHANNEL_ID || secrets.BUFFER_YOUTUBE_CHANNEL_ID }}
+          BUFFER_INSTAGRAM_CHANNEL_ID: ${{ vars.BUFFER_INSTAGRAM_CHANNEL_ID || secrets.BUFFER_INSTAGRAM_CHANNEL_ID }}
+          BUFFER_FACEBOOK_CHANNEL_ID: ${{ vars.BUFFER_FACEBOOK_CHANNEL_ID || secrets.BUFFER_FACEBOOK_CHANNEL_ID }}
+        run: |
+          pip install -q requests
+          python pipeline/reel_scheduler.py
+
+      - name: Save the schedule
+        if: always() && steps.post.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A reels/ready reels/posted reels/post_failed state/reel_schedule.json 2>/dev/null || git add -A reels/ready reels/posted state
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Reel scheduler: ${{ steps.post.outputs.posted || 'post attempt failed' }} [skip ci]"
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push origin HEAD:main; then exit 0; fi
+            sleep $((i * 5))
+          done
+          echo "::error::Could not save the schedule after 5 tries"
+          exit 1
