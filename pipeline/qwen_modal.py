@@ -26,6 +26,7 @@ Environment:
   QWEN_TIMEOUT        optional, seconds to wait for one answer, default 900.
 
 One request at a time (the Modal GPU runs one picture at a time anyway). A cold start (about 45 s plus the model load) is paid once per run.
+The text really sent is kept in image_fields._SENT, so the run-debug-scenes json of every scene shows it as sent_text.
 """
 import io
 import json
@@ -127,6 +128,18 @@ def _with_prefix(text, prefix):
     return text
 
 
+def _keep_sent(prompt, text):
+    """Remember the text really sent for this scene, so the debug json (work/debug/scenes/NN.json) shows it as sent_text."""
+    sn = getattr(prompt, 'scene_no', None)
+    if not sn:
+        return
+    try:
+        from pipeline import image_fields as IF
+        IF._SENT[sn] = {'text': text, 'refs': [], 'detail': []}
+    except Exception:  # noqa
+        pass
+
+
 def img_qwenmodal(prompt, **_):
     global _dead
     base = _env('QWEN_API_URL').rstrip('/')
@@ -146,6 +159,7 @@ def img_qwenmodal(prompt, **_):
         body['lora_enabled'] = False
     elif s['lora'] == 'speed':
         body.update({'lora_enabled': True, 'lora_repo_id': s['speed_repo'], 'lora_strength': 1.0})
+    _keep_sent(prompt, body['prompt'])
     headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'Accept': 'image/png'}
     tries = max(1, _int_env('QWEN_TRIES', 4))
     timeout = _int_env('QWEN_TIMEOUT', 900)
