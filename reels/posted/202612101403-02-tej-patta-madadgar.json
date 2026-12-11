@@ -9,5 +9,13 @@
   "package_file": "02-tej-patta-madadgar.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:13:42Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "YouTube": "6b1b9311f8a960ad80ef651a",
+    "Instagram": "6b1b931cd26164b7b9ecce58",
+    "Facebook": "6b1b9325d26164b7b9ecd08a"
+  },
+  "posted_at": "2026-12-11T06:07:04Z",
+  "errors": [],
+  "warnings": []
 }
