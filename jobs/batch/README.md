@@ -4,10 +4,12 @@ When the user says "bulk create packages from scripts 6, 7, 8..." (or "make reel
 
 1. Read `pipeline/qwen_settings.json` and say which mode (toon / quality / fast) is set. Switch it first, with a `[skip ci]` commit, only if the user names another mode.
 2. Pick the scripts from `reels/queue/<id>.json` (status `pending`). "Script 6" means the 6th pending script counted from the NEWEST `created_at` unless the user says otherwise; list the titles you picked in the reply.
-3. Write one package per script, exactly like `jobs/package.json` (same `_instructions` rules, same keys, `image_mode` = `cloudflare`), but WITHOUT the `_instructions` key (it stays only in `jobs/package.json`). Do not add `publish_at`.
-4. Name them `jobs/batch/01-<short-latin-slug>.json`, `02-...`, in the order the user wants them posted.
-5. Push ALL packages in ONE commit (no `[skip ci]`). That one push starts ONE run of **Shorts Batch** (`.github/workflows/shorts_batch.yml`).
-6. Mark every used script `made` in a separate commit ending with `[skip ci]`.
+3. BEFORE writing any package, read the WHOLE `_instructions` key of `jobs/package.json` once, from the first entry to the last (it is the one and only rulebook, the same for one reel and for a batch; it stays only there and is never copied into a batch package). Then write every batch package under ALL of its rules, exactly as a single package is written: SCENE PLANNING (more pictures, one for each pointed word or short phrase), MEANING FIRST, PROMPT WRITING METHOD, STORYBOOK LOOK AND LIGHT (the light is chosen per picture from its own time and place, never one fixed light), RENDER FAILURE GUARDS, the mode rules (MODE GUIDE and, for fast, FAST MODE RULES with the cue sentence opening every framing), voice_style, bgm_profile and the CHECK list.
+4. Every batch package is one `jobs/package.json`-style story without the `_instructions` key and without `_rerun`, and has the same keys: title, description, mood, hashtags, tags, hook, `art_style` = `storybook`, voice_style, bgm, bgm_profile, `image_mode` = `cloudflare`, `image_defaults.style` = the ONE ART STYLE sentence of the `_instructions` key word for word, and scenes (narration plus image with framing, characters, action, setting, light, mood). Do not add `publish_at`.
+5. Build each package on its own: its own cast and places decided for that story, its own scene plan and its own lighting. Never copy the cast, scenes, light or wording of another package of the same batch or of an earlier reel. Check each package against the CHECK list (lengths for the set mode, banned words, same words for a returning figure) before pushing.
+6. Name them `jobs/batch/01-<short-latin-slug>.json`, `02-...`, in the order the user wants them posted.
+7. Push ALL packages in ONE commit (no `[skip ci]`). That one push starts ONE run of **Shorts Batch** (`.github/workflows/shorts_batch.yml`).
+8. Mark every used script `made` in a separate commit ending with `[skip ci]`.
 
 What happens next:
 
