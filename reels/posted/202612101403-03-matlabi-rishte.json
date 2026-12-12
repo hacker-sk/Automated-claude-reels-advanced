@@ -9,5 +9,13 @@
   "package_file": "03-matlabi-rishte.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:15:40Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "YouTube": "6b1d6200669944ad5fde38e9",
+    "Instagram": "6b1d6203bc9ba00e32719c8e",
+    "Facebook": "6b1d6205669944ad5fde3ade"
+  },
+  "posted_at": "2026-12-12T15:02:22Z",
+  "errors": [],
+  "warnings": []
 }
