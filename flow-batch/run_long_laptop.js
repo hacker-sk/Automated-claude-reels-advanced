@@ -41,12 +41,18 @@
 //  13. CONTINUOUS INTERNET / GITHUB WATCH (2026-12-08, net_gate.js): a watcher process runs next to the Flow run, checks GitHub and Flow every
 //      10 s and writes every event (offline, online, previous run cut off) to long_debug/net_state.json. Before every session the run WAITS
 //      until both are reachable (LONG_NET_WAIT_MIN, default 600 minutes, the step timeout is the real cap). When the connection was lost
-//      during a session, that session is NOT counted as a Flow "unusual activity" block and NOT as a round without progress: the run waits for
-//      the connection and goes on with the images that are still missing. NET_WATCH=off switches the watcher off. A run that GitHub cut off
+//      during a session, that session is NOT counted as a Flow "unusual activity" block and NOT as a round without progress: the run waits
+//      for the connection and goes on with the images that are still missing. NET_WATCH=off switches the watcher off. A run that GitHub cut off
 //      (runner lost) is continued by the "Long Landscape Auto Resume" workflow, which re-runs the failed jobs; the images already on Drive
 //      and on the laptop are reused, so only the missing ones are made.
 //  14. FASTER TIMINGS (2026-12-08): batches of 26, pause 1.5-2.5 min, ZAPI random delay 5-15 s, 1 warm-up image, 20 s download settle.
 //      These values are set below and WIN over the workflow env and the repository variables FLOW_LONG_CHUNK / FLOW_LONG_PAUSE_*.
+//  15. BROWSING DURING PAUSES AND WAITS (2026-12-13, pause_browse.js): the waits are no longer spent with the Flow page just sitting there. During
+//      the pause between batches, the wait before an extra attempt, and the waits before the in-session block retries (run_flow_patched.js,
+//      patch 14), a temporary tab in the signed-in Chrome visits a few random image / art / design sites (warm_sites.js), moves the mouse, scrolls
+//      and clicks a link or two of the same site, and when the time is up the tab is closed and the Flow tab is brought back to the front. The Flow
+//      tab itself is never closed, reloaded or navigated away for this, so the next batch still continues in the same project. Every wait still
+//      lasts its full time. Waits for the internet (item 13) do not browse. FLOW_PAUSE_BROWSE=off switches it off.
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
@@ -62,7 +68,8 @@ Object.assign(process.env, {
   FLOW_LONG_PAUSE_MAX: "2.5",
   FLOW_DELAY_MIN: "5",
   FLOW_DELAY_MAX: "15",
-  FLOW_COOLDOWN_IMAGES: "1"
+  FLOW_COOLDOWN_IMAGES: "1",
+  FLOW_PAUSE_BROWSE: process.env.FLOW_PAUSE_BROWSE === "off" ? "off" : "on" // item 15
 });
 
 function patch(src, list, label) {
@@ -113,6 +120,16 @@ fs.writeFileSync(path.join(ROOT, "run_flow_patched_long.js"), fp);
 // Code that is put into run_long.js (as text) by the patches below.
 const SLEEP_TO = [
   'function sleepSec(s) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Math.round(s)) * 1000); } catch (e) {} }',
+  '// pause with browsing (pause_browse.js, item 15): in the signed-in Chrome a temporary tab visits a few random sites (mouse, scrolls, a click or two), then the Flow tab comes back to the front. The pause always lasts its full time.',
+  'function pauseBrowse(s) {',
+  '  const t0 = Date.now();',
+  '  if (process.env.FLOW_PAUSE_BROWSE !== "off" && s >= 40) {',
+  '    try { cp.spawnSync(process.execPath, ["pause_browse.js", String(Math.round(s))], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { FLOW_CURSOR_FILE: CURSOR_FILE }), timeout: (s + 90) * 1000, killSignal: "SIGKILL" }); }',
+  '    catch (e) { console.log("::warning::pause browsing could not run: " + String(e && e.message).slice(0, 120)); }',
+  '  }',
+  '  const left = s - (Date.now() - t0) / 1000;',
+  '  if (left > 0.5) sleepSec(left);',
+  '}',
   'let laptopChunkNo = 0;',
   '// warm-up only before the first batch of this process (FLOW_LONG_WARMUP_EACH=true: before every batch). "" = the config.json default.',
   'function laptopWarmup() { laptopChunkNo += 1; return (laptopChunkNo > 1 && process.env.FLOW_LONG_WARMUP_EACH !== "true") ? "0" : (process.env.FLOW_COOLDOWN_IMAGES || ""); }',
@@ -148,8 +165,8 @@ const PAUSE_TO = [
   '        const pauseS = Math.round((pMin + Math.random() * (pMax - pMin)) * 60);',
   '        const leftB = BUDGET_MS - (Date.now() - started);',
   '        if (leftB < (pauseS + 12 * 60) * 1000) { outOfTime = true; console.log("::warning::not enough time budget left for the pause and another batch - stopping here (the images made so far are kept)"); break; }',
-  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome and the Flow tab stay open, the images made so far are being uploaded to Drive in the background.");',
-  '        sleepSec(pauseS);',
+  '        console.log("== pause " + (pauseS / 60).toFixed(1) + " min before the next batch of " + CHUNK + " (" + (miss.length - i - CHUNK) + " image(s) still to make in this round). Chrome and the Flow tab stay open, the images made so far are being uploaded to Drive in the background." + (process.env.FLOW_PAUSE_BROWSE === "off" ? "" : " Random-site browsing runs during the pause, then the Flow tab comes back to the front."));',
+  '        pauseBrowse(pauseS);',
   '      }',
   '    }'
 ].join("\n");
@@ -170,6 +187,7 @@ const src = patch(read("run_long.js").replace(/^#!.*\n/, ""), [
   { name: "save after every batch (upload is the background uploader's job)", from: 'console.log("session " + ci + " kept " + got + " of " + list.length + " new image(s)" + (blocked ? " | Flow blocked this session" : ""));', to: UPLOAD_TO },
   { name: "pause between batches", from: "runChunk(passNo, ci, miss.slice(i, i + CHUNK));", to: PAUSE_TO },
   { name: "random wait before an extra attempt after a block", from: "const w = FRESH_WAITS_S[Math.min(freshRuns, FRESH_WAITS_S.length - 1)];", to: "const w = __blockWaitSec();" },
+  { name: "wait before an extra attempt browses too", from: "    sleepSec(w);", to: "    pauseBrowse(w);" },
   { name: "no progress does not count when the internet was lost", from: "if (!blocked && !fatal && !outOfTime && N - missing().length === before) {", to: "if (!blocked && !fatal && !outOfTime && !globalThis.__netLost && N - missing().length === before) {" },
   { name: "a round lost to the internet is not counted", from: "rounds += 1;", to: "if (!globalThis.__netLost) rounds += 1;" },
   { name: "fatal browser errors", from: "Invalid model|Unknown aspect/i;", to: "Invalid model|Unknown aspect|No signed-in browser|Session expired/i;" }
@@ -197,7 +215,7 @@ if (process.env.NET_WATCH !== "off") {
   } catch (e) { console.log("::warning::internet watcher not started: " + String(e && e.message).slice(0, 120)); }
 }
 
-console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), ZAPI delay " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s, same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), block waits 2-3 min (retries 1-2) and 5-7 min (retries 3-5), every image saved within ~5 s and uploaded to Drive in the background every ~45 s, internet/GitHub watch " + (process.env.NET_WATCH === "off" ? "off" : "on (waits up to " + (process.env.LONG_NET_WAIT_MIN || "600") + " min)") + ")");
+console.log("run_long_laptop.js: laptop patches applied (live Chrome, no pkill, batches of " + (process.env.LONG_CHUNK || "all") + " with a " + (process.env.FLOW_LONG_PAUSE_MIN || "4") + "-" + (process.env.FLOW_LONG_PAUSE_MAX || "8") + " min pause (max 10), ZAPI delay " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s, same Flow tab for every batch (FLOW_REUSE_TAB=" + (process.env.FLOW_REUSE_TAB === "off" ? "off" : "on") + "), block waits 2-3 min (retries 1-2) and 5-7 min (retries 3-5), every image saved within ~5 s and uploaded to Drive in the background every ~45 s, random-site browsing in the waits " + (process.env.FLOW_PAUSE_BROWSE === "off" ? "off" : "on") + ", internet/GitHub watch " + (process.env.NET_WATCH === "off" ? "off" : "on (waits up to " + (process.env.LONG_NET_WAIT_MIN || "600") + " min)") + ")");
 const FILE = path.join(ROOT, "run_long.js");
 const m = new Module(FILE, module);
 m.filename = FILE;
