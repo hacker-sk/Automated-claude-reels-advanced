@@ -11,6 +11,10 @@
 // RUNNER WATCH: every 10 s the runner process and the internet (GitHub and Flow) are checked. With no internet the run waits
 // SHORTS_NET_WAIT_MIN minutes for it to come back; when it does not, or when the runner process is gone, Flow is stopped (never left
 // running in silence), flow_aborted.flag is written, the step outputs flow_aborted=true, and the make job makes the rest with the other providers.
+// BROWSING DURING PAUSES AND WAITS (2026-12-13, pause_browse.js): the pause between batches and the waits before the block retries are not spent
+// with the Flow page sitting idle. A temporary tab in the signed-in Chrome visits a few random image / art / design sites (mouse, scrolls, a click
+// or two), then the Flow tab comes back to the front. The Flow tab is never closed or navigated away. Every wait lasts its full time.
+// FLOW_PAUSE_BROWSE=off switches it off.
 // Settings (all optional): SHORTS_CHUNK 5, SHORTS_PAUSE_MIN 1.5, SHORTS_PAUSE_MAX 3 (minutes between batches), SHORTS_NET_WAIT_MIN 5,
 // SHORTS_BUDGET_MIN 110 (whole step), SHORTS_BATCH_LIMIT_MIN 45 (one batch, room for the block retries; the first gets +10 for the warm-up),
 // SHORTS_BLOCK_RETRIES and SHORTS_BLOCK_WAITS (only when set; otherwise the run_flow.js defaults stay), SHORTS_DRIVE_SUB (Drive folder name).
@@ -44,6 +48,9 @@ const NET_WAIT_MIN = Math.max(1, num(process.env.SHORTS_NET_WAIT_MIN, 5));
 const BUDGET_MS = Math.max(10, num(process.env.SHORTS_BUDGET_MIN, 110)) * 60000;
 const BATCH_LIMIT_MIN = Math.max(8, num(process.env.SHORTS_BATCH_LIMIT_MIN, 45));
 const FIRST_LIMIT_MIN = BATCH_LIMIT_MIN + 10;
+
+// Random-site browsing in the waits: on unless FLOW_PAUSE_BROWSE=off (the batch processes started below inherit this).
+if (process.env.FLOW_PAUSE_BROWSE !== "off") process.env.FLOW_PAUSE_BROWSE = "on";
 
 function setOutput(k, v) {
   if (process.env.GITHUB_OUTPUT) { try { fs.appendFileSync(process.env.GITHUB_OUTPUT, k + "=" + v + "\n"); } catch (e) {} }
@@ -177,10 +184,24 @@ function quickUpload(sub) {
   if (r.status !== 0) console.log("::warning::the batch upload to Drive did not finish (the final upload tries again)");
 }
 
+// The pause between two batches. While it runs, pause_browse.js (own process) opens a temporary tab in the signed-in Chrome, visits a few random
+// sites and brings the Flow tab back to the front shortly before the pause ends. The pause itself always lasts the full time and is watched
+// the same way as before (runner process gone = stop).
 async function pauseWatch(seconds) {
+  let child = null;
+  if (process.env.FLOW_PAUSE_BROWSE !== "off" && seconds >= 40) {
+    try {
+      child = cp.spawn(process.execPath, ["pause_browse.js", String(seconds)], { cwd: ROOT, stdio: "inherit", env: process.env });
+      child.on("error", (e) => console.log("::warning::pause browsing could not start: " + String(e && e.message).slice(0, 120)));
+    } catch (e) { child = null; }
+  }
   for (let s = 0; s < seconds; s += 10) {
-    if (!parentAlive()) return "The runner process is gone";
+    if (!parentAlive()) { killTree(child); return "The runner process is gone"; }
     await sleep(Math.min(10, seconds - s) * 1000);
+  }
+  if (child) {
+    for (let i = 0; i < 20 && child.pid && child.exitCode === null; i++) await sleep(500); // let it put the Flow tab back
+    killTree(child);
   }
   return "";
 }
@@ -196,7 +217,8 @@ async function main() {
   const started = Date.now();
   const total = Math.ceil(prompts.length / CHUNK);
   console.log("Flow shorts run: " + prompts.length + " pictures in " + total + " batches of " + CHUNK + ", pause " + PAUSE_MIN + "-" + PAUSE_MAX +
-    " min, wait for internet " + NET_WAIT_MIN + " min, budget " + Math.round(BUDGET_MS / 60000) + " min, block retries as before");
+    " min, wait for internet " + NET_WAIT_MIN + " min, budget " + Math.round(BUDGET_MS / 60000) + " min, block retries as before, random-site browsing in the waits " +
+    (process.env.FLOW_PAUSE_BROWSE === "off" ? "off" : "on"));
   const report = [];
   let abortReason = "", reuse = false;
   for (let ci = 0; ci < total; ci++) {
