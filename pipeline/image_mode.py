@@ -1,19 +1,33 @@
 #!/usr/bin/env python3
-"""Image mode of a Hindi Shorts package: 'flow' (the DEFAULT) or 'cloudflare'.
+"""Image mode of a Hindi Shorts package. The package key image_mode picks who makes the pictures (one of four):
 
-The package key image_mode picks who makes the pictures:
-  flow        Google Flow on the laptop (job flow_laptop in shorts.yml). The scene fields are merged into ONE detailed text for Flow
-              (no 2000 character limit, no references). Every picture Flow did not make (blocked, laptop offline, missing scene) is made by
-              the fallback providers (Cloudflare FLUX.2 klein 4B first) from the SAME fields, MOLDED here so the open-weight model gets what it needs.
-  cloudflare  the Flow job is skipped; Cloudflare makes every picture from the fields exactly as written (the package.json v6 rules).
+  flow        (the DEFAULT) Google Flow on the home laptop (job flow_laptop in shorts.yml, self-hosted runner). The scene fields are merged into
+              ONE detailed text for Flow (no 2000 character limit, no references). Every picture Flow did not make (blocked, laptop offline,
+              missing scene) is made by the fallback providers (order of SHORTS_IMAGE_ORDER: Qwen on Modal, then Cloudflare FLUX.2 klein 4B ...)
+              from the SAME fields, MOLDED here so the open-weight model gets what it needs.
+  flow_cloud  Google Flow in a browser on the GitHub runner VM (job flow in shorts.yml, ubuntu). Same Flow text and the same molded fallback
+              as flow; only the machine that runs Flow differs. (The old repository variable FLOW_RUNNER = "cloud" still turns 'flow' into
+              this mode.)
+  qwen        the Flow jobs are skipped; ONLY the own serverless Qwen-Image-2512 on Modal (provider qwenmodal, secrets QWEN_API_URL and
+              QWEN_API_TOKEN) makes every picture, from the fields exactly as written. No other provider is tried.
+  cloudflare  the Flow jobs are skipped; ONLY Cloudflare Workers AI (FLUX.2 klein 4B) makes every picture, from the fields exactly as
+              written (the package.json v6 rules). No other provider is tried.
+
+Spellings that also work (case, spaces and dashes do not matter): cf, klein, flux = cloudflare; modal, qwen_modal, qwenmodal, serverless = qwen;
+laptop, google_flow, flow_laptop = flow; cloud, vm, flow_vm, flow_runner, github, flow_github = flow_cloud. The environment variable
+IMAGE_MODE (when set) wins over the package key. An unknown value falls back to flow.
 
 Commands (all best effort: a problem never stops a run, the package is then used as written):
-  python pipeline/image_mode.py prepare PATH   prepare job. Writes the step output mode=flow|cloudflare. In flow mode PATH is rewritten to the
-                                               FLOW package (every scene = one image_prompt text, no sheets) and the original is kept as PATH.authored
-  python pipeline/image_mode.py cloudflare     make job. Package JSON on stdin -> package JSON on stdout for the Cloudflare/free providers:
-                                               flow mode = molded fields, cloudflare mode = as written (only the 'cf' key is removed)
+  python pipeline/image_mode.py prepare PATH   prepare job. Writes the step output mode=flow|flow_cloud|qwen|cloudflare. In the two flow modes
+                                               PATH is rewritten to the FLOW package (every scene = one image_prompt text, no sheets) and the
+                                               original is kept as PATH.authored
+  python pipeline/image_mode.py cloudflare     make job. Package JSON on stdin -> package JSON on stdout for the Cloudflare/Qwen/free providers:
+                                               flow modes = molded fields, qwen and cloudflare modes = as written (only the 'cf' key is removed)
+  python pipeline/image_mode.py order          make job. Package JSON on stdin -> the ONLY provider allowed for the mode on stdout
+                                               (qwen -> qwenmodal, cloudflare -> cloudflare), or nothing for the flow modes (the normal
+                                               provider order, SHORTS_IMAGE_ORDER, stays)
 
-MOLDING (flow mode, fields -> Cloudflare-safe fields):
+MOLDING (flow modes, fields -> Cloudflare-safe fields):
   1. image.cf = {field: text} replaces those fields (an override for a scene whose natural Flow staging would fail on Cloudflare)
   2. clauses with no/not/never/without, with text/letters/logos/captions, with human face details (hair, nose, ears, cheeks, beard, glasses, teeth)
      or with a landscape/portrait shape are cut
@@ -37,13 +51,22 @@ if ROOT not in sys.path:
 
 from pipeline import image_fields as IF  # noqa: E402
 
-MODES = ('flow', 'cloudflare')
+MODES = ('flow', 'flow_cloud', 'qwen', 'cloudflare')
+FLOW_MODES = ('flow', 'flow_cloud')
 DEFAULT_MODE = 'flow'
+# modes that allow ONE image provider only (the value is the provider name used in IMAGE_PROVIDER_ORDER)
+ONLY_PROVIDER = {'qwen': 'qwenmodal', 'cloudflare': 'cloudflare'}
 CF_TARGET = 1900
 FLOW_MAX = 3500
 IMAGE_KEYS = ('image', 'image_fields', 'image_prompt')
 CORE = ('framing', 'characters', 'action')
-ALIASES = {'cf': 'cloudflare', 'klein': 'cloudflare', 'flux': 'cloudflare', 'laptop': 'flow', 'google_flow': 'flow', 'google flow': 'flow'}
+ALIASES = {
+    'cf': 'cloudflare', 'klein': 'cloudflare', 'flux': 'cloudflare',
+    'laptop': 'flow', 'google_flow': 'flow', 'flow_laptop': 'flow',
+    'cloud': 'flow_cloud', 'vm': 'flow_cloud', 'flow_vm': 'flow_cloud', 'flow_runner': 'flow_cloud', 'github': 'flow_cloud',
+    'flow_github': 'flow_cloud', 'github_flow': 'flow_cloud', 'cloud_flow': 'flow_cloud',
+    'modal': 'qwen', 'qwen_modal': 'qwen', 'qwenmodal': 'qwen', 'qwen_image': 'qwen', 'serverless': 'qwen',
+}
 NUM = {1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five'}
 
 
@@ -59,9 +82,14 @@ def set_output(key, value):
 
 
 def mode_of(pkg):
-    raw = (os.environ.get('IMAGE_MODE') or '').strip().lower() or str((pkg or {}).get('image_mode') or '').strip().lower()
+    raw = (os.environ.get('IMAGE_MODE') or '').strip() or str((pkg or {}).get('image_mode') or '').strip()
+    raw = re.sub(r'[\s\-]+', '_', raw.lower())
     raw = ALIASES.get(raw, raw)
-    return raw if raw in MODES else DEFAULT_MODE
+    mode = raw if raw in MODES else DEFAULT_MODE
+    # old switch: the repository variable FLOW_RUNNER = "cloud" runs Flow on the GitHub VM instead of the laptop
+    if mode == 'flow' and (os.environ.get('FLOW_RUNNER') or '').strip().lower() == 'cloud':
+        mode = 'flow_cloud'
+    return mode
 
 
 def _scene_image(scene):
@@ -283,7 +311,7 @@ def mold_fields(fields, cf, looks, sheets):
 
 def cloudflare_package(pkg):
     out = copy.deepcopy(pkg)
-    flow = mode_of(pkg) == 'flow'
+    flow = mode_of(pkg) in FLOW_MODES
     defaults = IF.clean(pkg.get('image_defaults'))
     if flow:
         d2 = _hygiene({k: v for k, v in defaults.items()})
@@ -323,12 +351,12 @@ def cmd_prepare(path):
         pkg = json.loads(raw)
         mode = mode_of(pkg)
     except Exception as e:  # noqa
-        log('package not readable (' + str(e)[:100] + '), mode defaults to ' + DEFAULT_MODE)
-        set_output('mode', DEFAULT_MODE)
+        log('package not readable (' + str(e)[:100] + '), mode defaults to ' + mode_of({}))
+        set_output('mode', mode_of({}))
         return 0
     set_output('mode', mode)
     log('image mode: ' + mode)
-    if mode == 'flow':
+    if mode in FLOW_MODES:
         try:
             fp = flow_package(pkg)
             with open(path + '.authored', 'w', encoding='utf-8') as fh:
@@ -355,11 +383,29 @@ def cmd_cloudflare():
     return 0
 
 
+def cmd_order():
+    """The only image provider the mode allows ('' for the flow modes: the normal provider order stays)."""
+    raw = sys.stdin.read()
+    try:
+        pkg = json.loads(raw)
+        mode = mode_of(pkg if isinstance(pkg, dict) else {})
+    except Exception as e:  # noqa
+        log('package not readable for the provider order (' + str(e)[:100] + '), the normal order stays')
+        return 0
+    only = ONLY_PROVIDER.get(mode, '')
+    if only:
+        log('image mode %s: only the provider %s makes the pictures' % (mode, only))
+    sys.stdout.write(only)
+    return 0
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == 'prepare':
         return cmd_prepare(sys.argv[2])
     if len(sys.argv) >= 2 and sys.argv[1] == 'cloudflare':
         return cmd_cloudflare()
+    if len(sys.argv) >= 2 and sys.argv[1] == 'order':
+        return cmd_order()
     print(__doc__)
     return 2
 
