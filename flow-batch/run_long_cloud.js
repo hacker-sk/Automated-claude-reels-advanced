@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+// Long landscape video on FLOW CLOUD (GitHub VM): the SAME engine as the laptop job (run_long_laptop.js: one live browser, one Flow tab for
+// every batch, batches with pauses, background save + Google Drive upload, internet watch, random-site browsing in every wait), started on
+// the VM instead of the home laptop. run_long_laptop.js itself is not touched: only its three timing values are changed IN MEMORY.
+//
+// Used only when the package says image_mode "cloud" (the default) - see .github/workflows/long_landscape.yml, job flow_cloud.
+//
+// Differences to the laptop (all fixed here, nothing in the workflow or the repository variables changes them):
+//   - batches of 20 images (the last batch makes whatever is left, e.g. 7), not 26;
+//   - a random pause of 2 to 6 minutes between batches, not 1.5 to 2.5. The pause is spent browsing random sites (pause_browse.js attaches to
+//     the live browser on port 9333, opens a temporary tab, closes it and brings the Flow tab back);
+//   - the browser is Playwright's Chromium with the ZAPI extension loaded from its folder (FLOW_BROWSER=chromium, set by the workflow), started
+//     by ensure_browser.js under xvfb, because the VM has no hand-installed Chrome.
+// Everything else is as on the laptop: ALL batches of a pass use the same Flow session and the same Flow tab (no reload between batches); Flow
+// is reloaded only after the 5 in-session "unusual activity" retries are used up, and then the workflow's pass 2 starts a fresh browser.
+const fs = require("fs");
+const path = require("path");
+const Module = require("module");
+
+const ROOT = __dirname;
+const FILE = path.join(ROOT, "run_long_laptop.js");
+let src = fs.readFileSync(FILE, "utf8").replace(/\r\n/g, "\n").replace(/^#!.*\n/, "");
+
+const CHANGES = [
+  { name: "batch size 20", from: 'LONG_CHUNK: "26",', to: 'LONG_CHUNK: "20",' },
+  { name: "pause minimum 2 min", from: 'FLOW_LONG_PAUSE_MIN: "1.5",', to: 'FLOW_LONG_PAUSE_MIN: "2",' },
+  { name: "pause maximum 6 min", from: 'FLOW_LONG_PAUSE_MAX: "2.5",', to: 'FLOW_LONG_PAUSE_MAX: "6",' }
+];
+for (const c of CHANGES) {
+  const n = src.split(c.from).length - 1;
+  if (n !== 1) {
+    console.error("::error::run_long_cloud.js: '" + c.name + "' found its anchor " + n + " time(s) in run_long_laptop.js (expected 1) - stopping. run_long_laptop.js changed; this wrapper needs an update.");
+    process.exit(1);
+  }
+  src = src.replace(c.from, () => c.to);
+}
+console.log("run_long_cloud.js: laptop engine on the VM (batches of 20, random 2-6 min pause with random-site browsing, same Flow session for every batch)");
+
+const m = new Module(FILE, module);
+m.filename = FILE;
+m.paths = Module._nodeModulePaths(ROOT);
+require.cache[FILE] = m;
+m._compile(src, FILE);
