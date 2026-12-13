@@ -9,5 +9,13 @@
   "package_file": "04-zyada-parwah.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:17:38Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "YouTube": "6b1e357574fb1334093534e1",
+    "Instagram": "6b1e357757640054285c6e6a",
+    "Facebook": "6b1e35794e5641fbcca42550"
+  },
+  "posted_at": "2026-12-13T06:04:35Z",
+  "errors": [],
+  "warnings": []
 }
