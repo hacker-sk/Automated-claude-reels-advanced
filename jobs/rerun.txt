@@ -4,4 +4,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-last requested: 2026-12-13, re-run of the long landscape video (Hindi, London 1526 package from jobs/long_package.json, image_mode default = Flow Cloud), Flow Cloud login session refreshed by the user just before this run
+last requested: 2026-12-13 (second run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud). Previous run cancelled by the user; flow-batch/flow_helpers.js now opens the ratio and model dropdowns before picking (new Flow settings layout)
