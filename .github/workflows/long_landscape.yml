@@ -1,10 +1,24 @@
 name: Long Landscape Video
 
-# YouTube long landscape video (1920x1080) from a package JSON: prepare -> flow (HOME LAPTOP) -> make -> upload. ENGLISH or HINDI.
+# YouTube long landscape video (1920x1080) from a package JSON: prepare -> flow_cloud OR flow (laptop) -> make -> upload. ENGLISH or HINDI.
 # Start: push jobs/long_package.json (best for 200+ scenes) or Actions > Long Landscape Video > Run workflow and paste the package.
 # Re-run the SAME package without touching it: change jobs/rerun.txt and push (the package file stays identical, so its saved
-# voice cache, and the images already on Google Drive, which are named after the package hash, are still used).
+# voice cache, and the images already made for it, are still used).
 # Package = same shape as the Shorts package (title, description, scenes with narration + image_prompt, optional hashtags + voice_style), any length.
+#
+# IMAGE MODE (package key image_mode, see README.md). The package alone decides; there is no run input, no repository variable and no
+# environment flag that changes the mode. All images of a landscape video are made in Flow, in ONE of two places:
+#   "cloud"  (the DEFAULT when the key is missing, empty or not understood)  Flow Cloud: Google Flow in Playwright Chromium on a GITHUB VM (job flow_cloud).
+#   "laptop" Flow Laptop: Google Flow in the real signed-in Chrome on the HOME LAPTOP (job flow, self-hosted runner).
+#   Short spellings also work: laptop = laptop, flow_laptop, flow, home; cloud = cloud, flow_cloud, vm, github.
+# Two different setups, two different logins and sessions:
+#   Flow Cloud:  login workflow 'Flow Cloud Login Refresh'; the session is saved in the cache flow-cloud-session-* (history in flow-cloud-history-*).
+#   Flow Laptop: login workflow 'Flow Manual Login'; the signed-in browser profile lives on the home laptop.
+#
+# BROWSER WARM-UP DURING WAITS (both modes): while the run only waits (the "unusual activity" retry waits, the pause between batches, the
+#   wait before a fresh session) the browser does not sit idle. A temporary tab visits random image / art / design sites (flow-batch/warm_sites.js),
+#   moves the mouse, scrolls and clicks a plain link of the same site. When the wait is over the tab is closed, the Flow tab comes back to the front
+#   and the run continues in the same Flow project. Every wait still lasts its full time. Laptop: run_long_laptop.js. Cloud: run_long_cloud.js.
 #
 # LANGUAGE (en or hi), first match wins: the package field "language" ("hi" or "en"), the run input "language", the variable LONG_LANGUAGE, else en.
 #   en  English: plain English narration, voice Gemini Puck with the reel-narrator style, English alignment models.
@@ -12,43 +26,44 @@ name: Long Landscape Video
 #       description + style (a voice_style in the package wins), Whisper/WhisperX language hi with the Hindi aligner, YouTube language hi.
 #       Hinglish narration is read as native Hindi; its scene timing comes from WhisperX hearing the voice (the Hindi aligner reads Devanagari only).
 #
-#   prepare: GitHub-hosted. Voice in big chunks (kept per chunk in a cache), word timing per chunk, scene start times, scene-tagged Flow prompts.
-#            Variables (en): LONG_GEMINI_VOICE (default Puck), LONG_GEMINI_STYLE (default: the reel-narrator style).
-#            Variables (hi): LONG_HI_GEMINI_VOICE (default Iapetus), LONG_HI_GEMINI_STYLE (default: the Shorts Hindi style).
-#            A voice_style written in the package wins for that video. Shorts are not affected.
-#   flow:    HOME LAPTOP ONLY (self-hosted runner, the real signed-in Google Chrome that Flow Manual Login set up, window hidden off-screen,
-#            same setup as "Flow Batch Images"). ALL images of a landscape video are made here and nowhere else - there is no cloud fallback.
-#            Before the run: images an earlier run of the SAME package already put on Google Drive are copied back, and finished images that
-#            an earlier failed / cancelled run left on the laptop (never uploaded) are RESCUED into flow-batch/long_images and sent to Drive
-#            at once (recover_images.js), so a re-run only makes the missing ones. The prompts are made in BATCHES of FLOW_LONG_CHUNK
-#            (default 15) in one run with the same signed-in Chrome, with a random pause of FLOW_LONG_PAUSE_MIN..FLOW_LONG_PAUSE_MAX minutes
-#            (default 4..8, never more than 10) between batches. Finished images are rescued into flow-batch/long_images and copied to Google
-#            Drive every ~45 seconds while the run goes (also during block waits and pauses) and after every batch (image_sidecar.js);
-#            pass 1 up to 330 min; pass 2 restarts Chrome and makes only what is still missing (up to 120 min more).
-#            "Unusual activity" blocks: every chance is used. Inside a batch Flow is reloaded and the missing prompts are submitted again up to
-#            5 times (waits of FLOW_BLOCK_WAITS = 4-8 min each); after that up to 10 more attempts follow inside the same run (LONG_FRESH_CAP /
-#            LONG_BLOCK_SESSIONS, waits 90 / 240 / 480 / 720 / 900 s, the last one repeats), up to 6 normal rounds (LONG_ROUNDS), and then pass 2.
-#            After the run the images go to Google Drive (<DRIVE_FOLDER or FlowBatch>/long-<package hash>), the copy is CHECKED with rclone,
-#            and only then are they deleted from the laptop. Without a verified Drive copy they stay on the laptop and are also uploaded as the
-#            "long-images" artifact (the make job uses that). The job fails when an image is still missing, so no video is made from a
-#            half set; run the same package again to continue.
-#            Model: Nano Banana Lite (it matches the Flow name "Nano Banana 2 Lite"), or the variable FLOW_LONG_MODEL. Needs the repository
-#            secret RCLONE_CONF for the Drive hand-off.
-#            ZAPI Random delay: 6 to 15 sec (flow-batch/ext_delay.js, FLOW_DELAY_MIN / FLOW_DELAY_MAX). Idle cursor drift on the Flow page
-#            during the long waits is on (flow-batch/human.js, FLOW_IDLE=off switches it off).
-#            The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
-#   make:    GitHub-hosted. Takes the images from Google Drive (or the artifact) and only joins images + voice into output/video.mp4.
-#            No image generation, no voice, no music, no transitions, no pan/zoom, no captions.
-#            Keeps a release + artifact copy, and a copy on Google Drive (<DRIVE_FOLDER or FlowBatch>/long-videos, pipeline/drive_host.py,
-#            videos older than 90 days are removed). output/metadata.json has title + description.
-#   upload:  YouTube Data API v3 only (no Buffer). SEPARATE YouTube account per language: a Hindi video never uses the English credentials
-#            and the other way round; a language whose credentials are not set is simply skipped. Shorts are not affected.
-#              en: secrets YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN | hi: secrets YT_HI_CLIENT_ID, YT_HI_CLIENT_SECRET, YT_HI_REFRESH_TOKEN
-#              (scope youtube.upload). Variables: YT_UPLOAD=off (no upload), YT_PRIVACY / YT_HI_PRIVACY (private default | unlisted | public),
-#              YT_CATEGORY (22), YT_LANGUAGE (en videos; a Hindi video always uploads as hi), YT_MADE_FOR_KIDS (false), YT_TAGS / YT_HI_TAGS (comma separated).
-# Variables: FLOW_LONG_ASPECT (default landscape), FLOW_LONG_CHUNK (prompts per batch, default 15; 0 = all in one session),
-#            FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX (minutes of random pause between batches, default 4 / 8, capped at 10; MIN=0 = no pause),
-#            FLOW_LONG_MODEL (default Nano Banana Lite), DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it).
+#   prepare:    GitHub-hosted. Reads the image mode from the package. Voice in big chunks (kept per chunk in a cache), word timing per chunk,
+#               scene start times, scene-tagged Flow prompts.
+#               Variables (en): LONG_GEMINI_VOICE (default Puck), LONG_GEMINI_STYLE (default: the reel-narrator style).
+#               Variables (hi): LONG_HI_GEMINI_VOICE (default Iapetus), LONG_HI_GEMINI_STYLE (default: the Shorts Hindi style).
+#               A voice_style written in the package wins for that video. Shorts are not affected.
+#   flow_cloud: Flow Cloud (GitHub VM). Runs only in mode "cloud". All missing prompts go into one Flow session; an "unusual activity" block is
+#               retried inside the session (reload Flow, submit the missing prompts again) and then in fresh sessions. Finished images are kept
+#               in a cache (so a re-run of the same package only makes the missing ones) and handed to make as the "long-images" artifact.
+#               The job fails when an image is still missing, so no video is made from a half set; run the same package again to continue.
+#   flow:       Flow Laptop (HOME LAPTOP, self-hosted runner, the real signed-in Google Chrome that Flow Manual Login set up, window hidden
+#               off-screen, same setup as "Flow Batch Images"). Runs only in mode "laptop". Before the run: images an earlier run of the SAME package
+#               already put on Google Drive are copied back, and finished images that an earlier failed / cancelled run left on the laptop
+#               (never uploaded) are RESCUED into flow-batch/long_images and sent to Drive at once (recover_images.js), so a re-run only makes
+#               the missing ones. The prompts are made in BATCHES of 15 in one run with the same signed-in Chrome, with a random pause
+#               between batches (run_long_laptop.js sets its own faster values). Finished images are rescued into flow-batch/long_images and
+#               copied to Google Drive every ~45 seconds while the run goes (also during block waits and pauses) and after every batch
+#               (image_sidecar.js); pass 1 up to 330 min; pass 2 restarts Chrome and makes only what is still missing (up to 120 min more).
+#               "Unusual activity" blocks: every chance is used. Inside a batch Flow is reloaded and the missing prompts are submitted again up to
+#               5 times; after that up to 10 more attempts follow inside the same run, up to 6 normal rounds, and then pass 2.
+#               After the run the images go to Google Drive (<DRIVE_FOLDER or FlowBatch>/long-<package hash>), the copy is CHECKED with rclone,
+#               and only then are they deleted from the laptop. Without a verified Drive copy they stay on the laptop and are also uploaded as the
+#               "long-images" artifact (the make job uses that). The job fails when an image is still missing, so no video is made from a
+#               half set; run the same package again to continue. Needs the repository secret RCLONE_CONF for the Drive hand-off.
+#               The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
+#   Both Flow jobs: model Nano Banana Lite (it matches the Flow name "Nano Banana 2 Lite"), aspect landscape. These settings are fixed here
+#               and are NOT read from repository variables any more. ZAPI Random delay and idle cursor drift are as before.
+#   make:       GitHub-hosted. Takes the images from Google Drive (laptop) or the artifact (cloud, or laptop without a verified Drive copy)
+#               and only joins images + voice into output/video.mp4. No image generation, no voice, no music, no transitions, no pan/zoom,
+#               no captions. Keeps a release + artifact copy, and a copy on Google Drive (<DRIVE_FOLDER or FlowBatch>/long-videos,
+#               pipeline/drive_host.py, videos older than 90 days are removed). output/metadata.json has title + description.
+#   upload:     YouTube Data API v3 only (no Buffer). SEPARATE YouTube account per language: a Hindi video never uses the English credentials
+#               and the other way round; a language whose credentials are not set is simply skipped. Shorts are not affected.
+#                 en: secrets YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN | hi: secrets YT_HI_CLIENT_ID, YT_HI_CLIENT_SECRET, YT_HI_REFRESH_TOKEN
+#                 (scope youtube.upload). Variables: YT_UPLOAD=off (no upload), YT_PRIVACY / YT_HI_PRIVACY (private default | unlisted | public),
+#                 YT_CATEGORY (22), YT_LANGUAGE (en videos; a Hindi video always uploads as hi), YT_MADE_FOR_KIDS (false), YT_TAGS / YT_HI_TAGS (comma separated).
+# Variables still read: DRIVE_FOLDER (default FlowBatch), FLOW_WINDOW (hidden = default, visible = watch it; laptop only), LONG_LANGUAGE and the
+#               voice / YouTube variables above. The old FLOW_LONG_ASPECT / FLOW_LONG_MODEL / FLOW_LONG_CHUNK / FLOW_LONG_PAUSE_MIN / FLOW_LONG_PAUSE_MAX
+#               variables are no longer read.
 
 on:
   push:
@@ -58,7 +73,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "Package JSON (title, description, scenes with narration + image_prompt). Leave empty to use jobs/long_package.json"
+        description: "Package JSON (title, description, scenes with narration + image_prompt, optional image_mode cloud|laptop). Leave empty to use jobs/long_package.json"
         required: false
         default: ""
       language:
@@ -80,6 +95,7 @@ jobs:
     outputs:
       vid: ${{ steps.pkg.outputs.vid }}
       lang: ${{ steps.pkg.outputs.lang }}
+      mode: ${{ steps.mode.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,6 +128,33 @@ jobs:
           )
           echo "lang=$LANGV" >> "$GITHUB_OUTPUT"
           echo "Language: $LANGV"
+
+      # The package key image_mode picks where Flow makes the images: cloud (the DEFAULT) or laptop. Nothing else can change it.
+      - name: Image mode (package key image_mode, cloud by default)
+        id: mode
+        run: |
+          python3 - <<'PY'
+          import json, os
+          raw = ''
+          try:
+              d = json.load(open('/tmp/package.json', encoding='utf-8'))
+              if isinstance(d, dict):
+                  raw = str(d.get('image_mode') or '')
+          except Exception:
+              pass
+          key = raw.strip().lower().replace('-', '_').replace(' ', '_')
+          laptop = {'laptop', 'flow_laptop', 'flow', 'home', 'home_laptop'}
+          cloud = {'', 'cloud', 'flow_cloud', 'vm', 'github', 'github_vm'}
+          if key in laptop:
+              mode = 'laptop'
+          else:
+              mode = 'cloud'
+              if key not in cloud:
+                  print('::warning::image_mode "' + raw + '" is not understood, using the default: cloud')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('mode=' + mode + '\n')
+          print('Image mode: ' + mode + (' (package key image_mode: "' + raw + '")' if raw else ' (default, the package has no image_mode)'))
+          PY
 
       - uses: actions/setup-python@v5
         with:
@@ -184,11 +227,168 @@ jobs:
           retention-days: 3
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # ALL images are made on the HOME LAPTOP (real signed-in Chrome, hidden). Images -> Google Drive (checked) -> deleted from the laptop.
+  # FLOW CLOUD: Google Flow in Playwright Chromium on a GITHUB VM (ubuntu). Runs only when the package says image_mode "cloud" (the default).
+  # Login: the 'Flow Cloud Login Refresh' workflow. Session cache: flow-cloud-session-*, history cache: flow-cloud-history-*.
+  # Images: kept in the cache long-cloud-images-<package hash>-* (a re-run of the same package only makes the missing ones) and handed to the
+  # make job as the "long-images" artifact.
+  # ---------------------------------------------------------------------------------------------------------------------------------
+  flow_cloud:
+    needs: prepare
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.mode == 'cloud'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the prompts
+        uses: actions/download-artifact@v4
+        with:
+          name: long-prep
+          path: flow-batch/long
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download ZAPI Flow extension
+        run: |
+          EXT_ID=debadkiomlbdambamdpdlgdkgnedcjil
+          DEST=flow-batch/extension/zapi-flow
+          if [ ! -f "$DEST/manifest.json" ]; then
+            mkdir -p "$DEST"
+            curl -fsSL -o /tmp/zapi.crx "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=126.0&acceptformat=crx2,crx3&x=id%3D${EXT_ID}%26uc"
+            unzip -o -q /tmp/zapi.crx -d "$DEST" || test -f "$DEST/manifest.json"
+          fi
+          rm -rf "$DEST/_metadata"
+          grep -m1 '"version"' "$DEST/manifest.json"
+
+      - name: Install Flow dependencies
+        working-directory: flow-batch
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y xvfb
+
+      - name: Restore saved Flow Cloud session
+        uses: actions/cache/restore@v4
+        with:
+          path: flow-batch/session
+          key: flow-cloud-session-${{ github.run_id }}
+          restore-keys: |
+            flow-cloud-session-
+            flow-session-
+
+      - name: Check that a saved Flow Cloud login session exists
+        run: |
+          if [ ! -s flow-batch/session/cookies.json ]; then
+            echo "::error::No saved Flow Cloud login session. Run the 'Flow Cloud Login Refresh' workflow once, then re-run this workflow. (To use the home laptop instead, put \"image_mode\": \"laptop\" in the package.)"
+            exit 1
+          fi
+          echo "Saved Flow Cloud session found"
+
+      - name: Restore saved Flow Cloud browser history
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            flow-batch/profile/Default/History
+            flow-batch/profile/Default/History-journal
+            flow-batch/profile/Default/Favicons
+            flow-batch/profile/Default/Top Sites
+            flow-batch/profile/Default/Shortcuts
+            flow-batch/profile/Default/Visited Links
+          key: flow-cloud-history-${{ github.run_id }}
+          restore-keys: |
+            flow-cloud-history-
+            flow-history-
+
+      - name: Restore the images of earlier runs of this package
+        uses: actions/cache/restore@v4
+        with:
+          path: flow-batch/long_images
+          key: long-cloud-images-${{ needs.prepare.outputs.vid }}-restore
+          restore-keys: |
+            long-cloud-images-${{ needs.prepare.outputs.vid }}-
+
+      - name: Flow Cloud images (one session, fresh session after a block, random-site browsing during every wait)
+        id: images
+        continue-on-error: true   # whatever was made is kept and handed on; the check step below decides
+        timeout-minutes: 340
+        working-directory: flow-batch
+        env:
+          FLOW_ASPECT: landscape
+          FLOW_MODEL: Nano Banana Lite
+          FLOW_URL: https://flow.google.com/
+          EXT_UI_WIDTH: "0"
+          LONG_CHUNK: "0"
+          LONG_BUDGET_MIN: "330"
+          LONG_FRESH_CAP: "10"
+          LONG_BLOCK_SESSIONS: "10"
+          LONG_BLOCK_WAITS_S: "90,240,480,720,900"
+          LONG_ROUNDS: "6"
+          LONG_INSESSION_RETRIES: "5"
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" node run_long_cloud.js
+
+      - name: Save refreshed Flow Cloud session
+        if: always() && hashFiles('flow-batch/session/cookies.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: flow-batch/session
+          key: flow-cloud-session-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Flow Cloud browser history
+        if: always() && hashFiles('flow-batch/profile/Default/History') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            flow-batch/profile/Default/History
+            flow-batch/profile/Default/History-journal
+            flow-batch/profile/Default/Favicons
+            flow-batch/profile/Default/Top Sites
+            flow-batch/profile/Default/Shortcuts
+            flow-batch/profile/Default/Visited Links
+          key: flow-cloud-history-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the images of this package
+        if: always() && hashFiles('flow-batch/long_images/**') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: flow-batch/long_images
+          key: long-cloud-images-${{ needs.prepare.outputs.vid }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload the images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-images
+          path: flow-batch/long_images
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload Flow debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-flow-debug
+          path: |
+            flow-batch/long_debug
+            flow-batch/debug
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Check that every image exists
+        if: ${{ !cancelled() }}
+        working-directory: flow-batch
+        run: node run_long.js --check
+
+  # ---------------------------------------------------------------------------------------------------------------------------------
+  # FLOW LAPTOP: ALL images are made on the HOME LAPTOP (real signed-in Chrome, hidden). Runs only when the package says image_mode "laptop".
+  # Images -> Google Drive (checked) -> deleted from the laptop. The job id stays "flow" (Long Landscape Auto Resume watches that name).
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     needs: prepare
-    if: needs.prepare.result == 'success'
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.mode == 'laptop'
     runs-on: self-hosted
     timeout-minutes: 600
     outputs:
@@ -251,10 +451,10 @@ jobs:
       - name: Check that a saved login session exists
         run: |
           if [ ! -s flow-batch/session/cookies.json ]; then
-            echo "::error::No saved Flow login session on this laptop. Run the 'Flow Manual Login' workflow once, then re-run this workflow."
+            echo "::error::No saved Flow Laptop login session on this laptop. Run the 'Flow Manual Login' workflow once, then re-run this workflow. (To use Flow Cloud instead, remove image_mode from the package or set it to \"cloud\".)"
             exit 1
           fi
-          echo "Saved Flow session found"
+          echo "Saved Flow Laptop session found"
 
       - name: Get the prompts
         uses: actions/download-artifact@v4
@@ -278,7 +478,7 @@ jobs:
         continue-on-error: true
         working-directory: flow-batch
         env:
-          FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
+          FLOW_ASPECT: landscape
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
           UPLOAD_SRC: long_images
@@ -301,15 +501,15 @@ jobs:
         timeout-minutes: 360
         working-directory: flow-batch
         env:
-          FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
-          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || 'Nano Banana Lite' }}
+          FLOW_ASPECT: landscape
+          FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
-          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '4' }}
-          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '8' }}
+          LONG_CHUNK: "15"
+          FLOW_LONG_PAUSE_MIN: "4"
+          FLOW_LONG_PAUSE_MAX: "8"
           LONG_BUDGET_MIN: "330"
-          # "Unusual activity" blocks: use every chance. 5 reloads inside a batch (random 4-8 min waits), then up to 10 more attempts in the
-          # same run (waits in seconds, the last repeats), up to 6 normal rounds, and the pass 2 step after that.
+          # "Unusual activity" blocks: use every chance. 5 reloads inside a batch (random waits), then up to 10 more attempts in the
+          # same run, up to 6 normal rounds, and the pass 2 step after that.
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
           LONG_BLOCK_SESSIONS: "10"
@@ -339,12 +539,12 @@ jobs:
         timeout-minutes: 142
         working-directory: flow-batch
         env:
-          FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
-          FLOW_MODEL: ${{ vars.FLOW_LONG_MODEL || 'Nano Banana Lite' }}
+          FLOW_ASPECT: landscape
+          FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_CHUNK: ${{ vars.FLOW_LONG_CHUNK || '15' }}
-          FLOW_LONG_PAUSE_MIN: ${{ vars.FLOW_LONG_PAUSE_MIN || '4' }}
-          FLOW_LONG_PAUSE_MAX: ${{ vars.FLOW_LONG_PAUSE_MAX || '8' }}
+          LONG_CHUNK: "15"
+          FLOW_LONG_PAUSE_MIN: "4"
+          FLOW_LONG_PAUSE_MAX: "8"
           LONG_BUDGET_MIN: "120"
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
@@ -364,7 +564,7 @@ jobs:
         continue-on-error: true   # a failed upload must not stop the video: make then uses the artifact below
         working-directory: flow-batch
         env:
-          FLOW_ASPECT: ${{ vars.FLOW_LONG_ASPECT || 'landscape' }}
+          FLOW_ASPECT: landscape
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
           UPLOAD_SRC: long_images
@@ -405,8 +605,8 @@ jobs:
           echo "Deleted the local images (they are on Google Drive)."
 
   make:
-    needs: [prepare, flow]
-    if: needs.flow.result == 'success'
+    needs: [prepare, flow, flow_cloud]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.flow.result == 'success' || needs.flow_cloud.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -465,7 +665,7 @@ jobs:
           rm -f /tmp/rclone.conf
           echo "Images from Drive:"; ls flow_in/images | wc -l
 
-      - name: Get Flow images (artifact, only when the Drive copy was not confirmed)
+      - name: Get Flow images (artifact: Flow Cloud, or Flow Laptop without a confirmed Drive copy)
         if: needs.flow.outputs.drive_ok != 'true'
         uses: actions/download-artifact@v4
         with:
