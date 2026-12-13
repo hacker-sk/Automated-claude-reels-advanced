@@ -2,9 +2,12 @@
 // to session/cookies.json (same format run_flow.js reads). Never logs or uploads cookie values.
 // It saves ONLY the cookies. It does not create or save any Flow project: a Flow run uses the project it already has saved
 // (session/project.json, kept from earlier runs) and creates a new one itself only when there is none (see project_rotation.js).
-// Supports the "tap Yes on your phone" prompt: it waits for you to approve it on your phone.
+// Supports the "tap Yes on your phone" prompt and the "tap the number shown on screen" prompt: it prints the number in the
+// job log (and as a ::notice:: at the top of the run page) and waits for you to approve it on your phone.
 // If Google asks for an authenticator code and no FLOW_GOOGLE_TOTP_SECRET is set, it clicks "Try another way" and picks the
 // "Tap Yes on your phone" option instead (keep your phone ready when the job runs).
+// If Google wants BOTH (phone approval and then a code), the code needs FLOW_GOOGLE_TOTP_SECRET; without it the script stops
+// with a clear message right after the phone approval.
 // After approval it clicks through Google's optional extra screens (recovery info, passkey offer,
 // terms, etc.) by pressing Skip / Not now / Cancel / Accept, scrolling to the button and ticking
 // any "I agree" checkbox first when needed.
@@ -75,6 +78,8 @@ const PHONE_PROMPT_BODY_RE = /check your phone|tap yes|sent a notification|sent 
 const PHONE_OPTION_RE = /tap yes|yes on your (phone|tablet)|google prompt|prompt on your|phone or tablet|use your phone|notification/i;
 // Page text of a code-entry challenge (authenticator app / security code).
 const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|security code|6-digit/;
+// The phone prompt was refused on the phone.
+const PHONE_DENIED_RE = /you tapped no|request was denied|denied the request|sign-in was declined|you declined/;
 
 (async () => {
   if (!EMAIL || !PASSWORD) {
@@ -223,6 +228,14 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
     return false;
   };
 
+  // The number Google shows for "tap this number on your phone" (1-3 digits on its own line, or in a "tap 42" sentence).
+  const numberOnScreen = (raw) => {
+    const alone = raw.split("\n").map((s) => s.trim()).filter((s) => /^\d{1,3}$/.test(s));
+    if (alone.length) return alone[0];
+    const m = raw.match(/\btap\s+(?:the\s+number\s+)?(\d{1,3})\b/i);
+    return m ? m[1] : "";
+  };
+
   let exitCode = 0;
   try {
     // Google's email box is not always type="email" (the new sign-in page uses a plain text box), so match it several ways.
@@ -263,8 +276,12 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
     log("Email submitted");
 
     let pwDone = false, totpTries = 0, lastTotpAt = 0, altTried = 0, phoneNoted = false, phoneSwitches = 0;
+    let phoneApprovedOnce = false, lastNum = "", resends = 0;
     let lastPath = "", pathSince = Date.now(), actsOnPath = 0, shotsTaken = 0;
     const deadline = Date.now() + WAIT_SEC * 1000;
+    const bothNeededMsg =
+      "Google wants BOTH the phone approval and a verification code. The code needs the FLOW_GOOGLE_TOTP_SECRET repo secret " +
+      "(the authenticator app's base32 setup key); add it and run again.";
     while (Date.now() < deadline) {
       await page.waitForTimeout(1500);
       const url = page.url();
@@ -286,10 +303,15 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
       if (/captcha|type the text you hear or see/.test(body) || (await page.locator('img[src*="captcha"]').count().catch(() => 0))) {
         throw new Error("Google showed a captcha - cannot continue automatically");
       }
+      if (pwDone && PHONE_DENIED_RE.test(body)) {
+        throw new Error("The sign-in request was denied on the phone (tapped No / wrong number). Run the job again and tap Yes or the number shown in the log.");
+      }
 
       const totpBox = page.locator('input[name="totpPin"], input#totpPin, input[autocomplete="one-time-code"]').first();
       if (await totpBox.isVisible().catch(() => false)) {
         if (!TOTP_SECRET) {
+          // Phone already approved and Google still wants a code: both are needed, the code needs the secret.
+          if (phoneApprovedOnce) throw new Error(bothNeededMsg);
           // No secret: try the phone prompt instead of giving up.
           if (phoneSwitches < 2) {
             phoneSwitches++;
@@ -319,7 +341,7 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
         continue;
       }
 
-      if (pwDone && TOTP_SECRET && altTried < 3 && /try another way/.test(body)) {
+      if (pwDone && TOTP_SECRET && altTried < 3 && /try another way/.test(body) && !PHONE_PROMPT_BODY_RE.test(body)) {
         altTried++;
         await clickText(/try another way/i);
         await page.waitForTimeout(1500);
@@ -328,24 +350,43 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
         continue;
       }
 
-      // "Tap Yes on your phone" prompt: just wait for the approval (no secret needed).
+      // "Tap Yes on your phone" / "tap this number" prompt: wait for the approval on the phone (no secret needed).
       if (pwDone && PHONE_PROMPT_BODY_RE.test(body)) {
+        const num = numberOnScreen(rawBody);
         if (!phoneNoted) {
           phoneNoted = true;
           log("Waiting for you to APPROVE the sign-in on your phone (up to " + WAIT_SEC + " seconds from start)");
-          const nums = rawBody.split("\n").map((s) => s.trim()).filter((s) => /^\d{1,3}$/.test(s));
-          if (nums.length) log("Number shown on screen: " + nums.join(", ") + " (tap this number on your phone if it asks)");
           await shot("phone-prompt");
         }
-        pathSince = Date.now();
+        if (num && num !== lastNum) {
+          lastNum = num;
+          log("TAP THIS NUMBER ON YOUR PHONE: " + num);
+          // Shows as an annotation at the top of the run page, so you do not have to open the log.
+          console.log("::notice title=Tap this number on your phone::" + num);
+          await shot("phone-number-" + num);
+        }
+        // Google's prompt can expire or not arrive: press "Resend it" / "Try again" (at most twice).
+        if (resends < 2 && Date.now() - pathSince > 60000) {
+          const resent = await clickText(/^\s*(resend it|resend|try again|send again)\s*$/i);
+          if (resent) {
+            resends++;
+            lastNum = "";
+            pathSince = Date.now();
+            log("Phone prompt not answered for 60 seconds - asked Google to send it again (" + resends + " of 2)");
+          }
+        }
         continue;
       }
 
       // Code-entry challenge (e.g. /challenge/skotp) with no TOTP secret: switch to the phone prompt via "Try another way".
-      if (pwDone && !TOTP_SECRET && phoneSwitches < 2 && /try another way/.test(body) && (CODE_CHALLENGE_BODY_RE.test(body) || /skotp|totp/.test(curPath))) {
-        phoneSwitches++;
-        log("Google asks for an authenticator code and FLOW_GOOGLE_TOTP_SECRET is not set - trying the phone prompt instead (" + curPath + ")");
-        if (await switchToPhonePrompt()) continue;
+      if (pwDone && !TOTP_SECRET && /try another way|enter a code|verification code|authenticator/.test(body) && (CODE_CHALLENGE_BODY_RE.test(body) || /skotp|totp/.test(curPath))) {
+        // The phone was already approved and the code is asked on top of it.
+        if (phoneApprovedOnce) throw new Error(bothNeededMsg);
+        if (phoneSwitches < 2 && /try another way/.test(body)) {
+          phoneSwitches++;
+          log("Google asks for an authenticator code and FLOW_GOOGLE_TOTP_SECRET is not set - trying the phone prompt instead (" + curPath + ")");
+          if (await switchToPhonePrompt()) continue;
+        }
         throw new Error("Google asks for an authenticator code and does not offer a phone prompt for this account. Set the FLOW_GOOGLE_TOTP_SECRET repo secret.");
       }
 
@@ -353,8 +394,9 @@ const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|sec
       // (recovery info, passkey offer, terms, ...): skip / accept it.
       if (pwDone) {
         if (phoneNoted) {
-          log("Approved - continuing through Google's extra screens");
+          log("Phone approved - continuing through Google's extra screens");
           phoneNoted = false;
+          phoneApprovedOnce = true;
         }
         const did = await handleExtraScreen(false);
         if (did) {
