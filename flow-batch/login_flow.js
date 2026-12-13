@@ -3,6 +3,8 @@
 // It saves ONLY the cookies. It does not create or save any Flow project: a Flow run uses the project it already has saved
 // (session/project.json, kept from earlier runs) and creates a new one itself only when there is none (see project_rotation.js).
 // Supports the "tap Yes on your phone" prompt: it waits for you to approve it on your phone.
+// If Google asks for an authenticator code and no FLOW_GOOGLE_TOTP_SECRET is set, it clicks "Try another way" and picks the
+// "Tap Yes on your phone" option instead (keep your phone ready when the job runs).
 // After approval it clicks through Google's optional extra screens (recovery info, passkey offer,
 // terms, etc.) by pressing Skip / Not now / Cancel / Accept, scrolling to the button and ticking
 // any "I agree" checkbox first when needed.
@@ -67,6 +69,12 @@ const ACTIONS = [
   "i understand", "i agree", "agree", "accept", "accept all", "got it", "continue", "done", "cancel",
 ];
 const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
+
+// Page text of the "approve on your phone" screen, and of the option on Google's "Try another way" list that leads to it.
+const PHONE_PROMPT_BODY_RE = /check your phone|tap yes|sent a notification|sent you a notification|tap the number|device you use to sign in|google sent a notification/;
+const PHONE_OPTION_RE = /tap yes|yes on your (phone|tablet)|google prompt|prompt on your|phone or tablet|use your phone|notification/i;
+// Page text of a code-entry challenge (authenticator app / security code).
+const CODE_CHALLENGE_BODY_RE = /verification code|authenticator|enter a code|security code|6-digit/;
 
 (async () => {
   if (!EMAIL || !PASSWORD) {
@@ -190,6 +198,31 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
     return n;
   };
 
+  // Google asked for an authenticator code but there is no TOTP secret: open "Try another way" and pick the
+  // "Tap Yes on your phone" option. Returns true if that option was found and clicked.
+  const switchToPhonePrompt = async () => {
+    const tryLink = page.getByText(/try another way/i).first();
+    if (!(await tryLink.isVisible().catch(() => false))) {
+      log("No 'Try another way' link on " + pathOf());
+      await shot("no-try-another-way");
+      return false;
+    }
+    await tryLink.click({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(2500);
+    const opt = page.getByText(PHONE_OPTION_RE).first();
+    if (await opt.isVisible().catch(() => false)) {
+      await opt.click({ timeout: 5000 }).catch(() => {});
+      log("Chose the phone-prompt option on 'Try another way'");
+      await shot("chose-phone-prompt");
+      return true;
+    }
+    const lines = (await page.locator("body").innerText().catch(() => ""))
+      .split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 15);
+    log("'Try another way' did not offer a phone prompt. Options on screen: " + lines.join(" | "));
+    await shot("no-phone-option");
+    return false;
+  };
+
   let exitCode = 0;
   try {
     // Google's email box is not always type="email" (the new sign-in page uses a plain text box), so match it several ways.
@@ -229,7 +262,7 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
     await pressNext();
     log("Email submitted");
 
-    let pwDone = false, totpTries = 0, lastTotpAt = 0, altTried = 0, phoneNoted = false;
+    let pwDone = false, totpTries = 0, lastTotpAt = 0, altTried = 0, phoneNoted = false, phoneSwitches = 0;
     let lastPath = "", pathSince = Date.now(), actsOnPath = 0, shotsTaken = 0;
     const deadline = Date.now() + WAIT_SEC * 1000;
     while (Date.now() < deadline) {
@@ -256,7 +289,15 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
 
       const totpBox = page.locator('input[name="totpPin"], input#totpPin, input[autocomplete="one-time-code"]').first();
       if (await totpBox.isVisible().catch(() => false)) {
-        if (!TOTP_SECRET) throw new Error("Google asks for a 2-step code but FLOW_GOOGLE_TOTP_SECRET is not set");
+        if (!TOTP_SECRET) {
+          // No secret: try the phone prompt instead of giving up.
+          if (phoneSwitches < 2) {
+            phoneSwitches++;
+            log("Google asks for a 2-step code and FLOW_GOOGLE_TOTP_SECRET is not set - trying the phone prompt instead");
+            if (await switchToPhonePrompt()) continue;
+          }
+          throw new Error("Google asks for a 2-step code, no phone-prompt option was available, and FLOW_GOOGLE_TOTP_SECRET is not set");
+        }
         if (totpTries === 0 || (Date.now() - lastTotpAt > 35000 && totpTries < 2)) {
           await totpBox.fill(totp(TOTP_SECRET));
           await pressNext();
@@ -288,7 +329,7 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
       }
 
       // "Tap Yes on your phone" prompt: just wait for the approval (no secret needed).
-      if (pwDone && /check your phone|tap yes|sent a notification|sent you a notification|tap the number|device you use to sign in|google sent a notification/.test(body)) {
+      if (pwDone && PHONE_PROMPT_BODY_RE.test(body)) {
         if (!phoneNoted) {
           phoneNoted = true;
           log("Waiting for you to APPROVE the sign-in on your phone (up to " + WAIT_SEC + " seconds from start)");
@@ -298,6 +339,14 @@ const TERMS_RE = /terms|agree|accept|consent|privacy policy/i;
         }
         pathSince = Date.now();
         continue;
+      }
+
+      // Code-entry challenge (e.g. /challenge/skotp) with no TOTP secret: switch to the phone prompt via "Try another way".
+      if (pwDone && !TOTP_SECRET && phoneSwitches < 2 && /try another way/.test(body) && (CODE_CHALLENGE_BODY_RE.test(body) || /skotp|totp/.test(curPath))) {
+        phoneSwitches++;
+        log("Google asks for an authenticator code and FLOW_GOOGLE_TOTP_SECRET is not set - trying the phone prompt instead (" + curPath + ")");
+        if (await switchToPhonePrompt()) continue;
+        throw new Error("Google asks for an authenticator code and does not offer a phone prompt for this account. Set the FLOW_GOOGLE_TOTP_SECRET repo secret.");
       }
 
       // Anything else on accounts.google.com after the password is an extra screen
