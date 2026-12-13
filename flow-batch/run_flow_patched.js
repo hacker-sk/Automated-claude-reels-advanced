@@ -23,6 +23,10 @@
 //  13. wait-online        : every flow.goto(...) first waits until the internet works (DNS lookup of flow.google.com, up to 30 min) and is
 //                           repeated when the page load fails because of the network. A network outage is no longer counted as a failed
 //                           block retry. FLOW_NET_GATE=off switches this off.
+//  14. pause-browse       : (laptop jobs only, FLOW_PAUSE_BROWSE=on) the wait before a block retry is not spent with the Flow page sitting idle: a
+//                           temporary tab opens a few random image / art / design sites (warm_sites.js), scrolls, moves the mouse and clicks a link
+//                           or two, then the Flow tab comes back to the front and the retry goes on (pause_browse.js). Without FLOW_PAUSE_BROWSE=on
+//                           (the cloud runs) it is the same plain wait as before.
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -264,6 +268,11 @@ const patches = [
       "    if (!kept) await context.close();",
       "  }"
     ])
+  },
+  {
+    name: "pause-browse",
+    from: "    await flow.waitForTimeout(waitMs);",
+    to: "    await require(\"./pause_browse\").waitBrowsing(context, flow, waitMs); // laptop jobs (FLOW_PAUSE_BROWSE=on): random sites during the wait; otherwise a plain wait"
   }
 ];
 
