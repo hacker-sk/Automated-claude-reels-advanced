@@ -7,13 +7,20 @@ name: Hindi Shorts
 # Art style: pick one of the six prebuilt styles, or leave "random" (the default). A chat package can also carry its own
 # "art_style"; when neither a package style nor a chosen style exists, one style is picked at random.
 #
-# IMAGE MODE (package key image_mode, see pipeline/image_mode.py): "flow" is the DEFAULT, "cloudflare" only when the package says so.
-#   flow:       Google Flow on the home laptop makes the pictures (job flow_laptop, small batches). Every picture Flow did not make (Flow blocked,
-#               laptop or internet lost, a missing scene) is made in the make job by the providers below from the same fields, MOLDED for the
-#               open-weight models by pipeline/image_mode.py.
-#   cloudflare: the Flow job is skipped and the providers below make every picture from the fields exactly as written.
-#   The repository variable FLOW_IMAGES = "off" switches the Flow job off for every package (Flow is ON when the variable is not set).
-# Providers in the make job, in this order:
+# IMAGE MODE (package key image_mode in jobs/package.json, see pipeline/image_mode.py). ONE key picks who makes the pictures of that short:
+#   "flow"        (the DEFAULT when the key is missing) Google Flow on the home laptop (job flow_laptop, self-hosted runner, small batches). Every
+#                 picture Flow did not make (Flow blocked, laptop or internet lost, a missing scene) is made in the make job by the providers
+#                 below (SHORTS_IMAGE_ORDER) from the same fields, MOLDED for the open-weight models by pipeline/image_mode.py.
+#   "flow_cloud"  Google Flow in a browser on the GitHub runner VM (job flow, ubuntu). Same Flow text and same molded fallback as "flow".
+#   "qwen"        no Flow job. ONLY the own serverless Qwen-Image-2512 on Modal (provider qwenmodal) makes every picture, from the fields as
+#                 written. Needs the secrets QWEN_API_URL and QWEN_API_TOKEN (the make job stops with a clear error when they are missing).
+#   "cloudflare"  no Flow job. ONLY Cloudflare Workers AI (FLUX.2 [klein] 4B) makes every picture, from the fields as written. Needs the
+#                 secrets CF_ACCOUNT_ID and CF_API_TOKEN (the make job stops with a clear error when the token is missing).
+#   In "qwen" and "cloudflare" the order variable SHORTS_IMAGE_ORDER is NOT used: that one provider is the only one tried.
+#   Short spellings also work (cf, modal, serverless, laptop, cloud, vm, github ...), see the top of pipeline/image_mode.py.
+#   Repository variables: FLOW_IMAGES = "off" switches the Flow jobs off for every package (Flow is ON when the variable is not set);
+#   FLOW_RUNNER = "cloud" (old switch) turns "flow" into "flow_cloud" for every package that does not say otherwise.
+# Providers in the make job for the flow modes, in this order:
 #   1. qwenmodal   Qwen-Image-2512 on the own Modal API (pipeline/qwen_modal.py): style LoRA + Lightning speed LoRA, 8 steps, about 7 seconds per
 #                  picture. Needs the secrets QWEN_API_URL and QWEN_API_TOKEN; without them it is skipped and the next provider takes over.
 #                  Repository variables (all optional): QWEN_PROMPT_PREFIX (LoRA trigger word, default t00n, "-" = none), QWEN_STEPS (8),
@@ -42,11 +49,12 @@ name: Hindi Shorts
 #   prepare:     GitHub-hosted, package runs only. Decides the image mode, makes the voiceover and works out the word timing by FORCED
 #                ALIGNMENT of the known script (falls back to Whisper timing, then to an estimate) and uploads them as the "flow-prep"
 #                artifact. The make job reuses that voice and timing when the narration hash matches (log line "VOICE CASE:").
-#   flow_laptop: Google Flow on the home laptop (self-hosted runner). ON by default in flow mode; skipped in cloudflare mode or when
+#   flow_laptop: Google Flow on the home laptop (self-hosted runner). Runs in mode "flow" (the default); skipped in every other mode or when
 #                the repository variable FLOW_IMAGES = "off".
-#   flow:        OLD cloud Flow version. Runs only when FLOW_RUNNER = "cloud" (and flow mode, FLOW_IMAGES not "off").
+#   flow:        Google Flow on a GitHub VM. Runs in mode "flow_cloud" (or "flow" while FLOW_RUNNER = "cloud"); skipped in every other mode
+#                or when FLOW_IMAGES = "off".
 #   make:        GitHub-hosted, always runs afterwards (also when prepare or the Flow job failed). Makes every missing image with the
-#                providers above, renders, puts the video on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos,
+#                providers of the mode, renders, puts the video on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos,
 #                pipeline/drive_host.py) and the public Drive link is what Buffer gets; the old temporary host link is only a fallback.
 # Python packages: prepare and make install the SAME pinned versions (constraints.txt, CPU torch 2.8.0) on Ubuntu 24.04.
 
@@ -130,11 +138,14 @@ jobs:
           python-version: "3.11"
           cache: pip
 
-      # Flow is the default image mode. In flow mode /tmp/package.json becomes the FLOW package (one detailed text per scene).
-      - name: Image mode (flow by default, cloudflare only when the package says so)
+      # The package key image_mode picks the image maker: flow (default), flow_cloud, qwen or cloudflare (see the header of this file).
+      # In the two flow modes /tmp/package.json becomes the FLOW package (one detailed text per scene).
+      - name: Image mode (package key image_mode, flow by default)
         id: mode
         if: steps.pkg.outputs.go == 'true'
         continue-on-error: true
+        env:
+          FLOW_RUNNER: ${{ vars.FLOW_RUNNER }}
         run: python pipeline/image_mode.py prepare /tmp/package.json
 
       # ffmpeg: a cached static build instead of apt (apt took 21 minutes on a slow mirror). See pipeline/setup_ffmpeg.sh.
@@ -198,12 +209,13 @@ jobs:
           retention-days: 3
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # Flow on the HOME LAPTOP. ON by default in flow mode (the package default); skipped in cloudflare mode or when FLOW_IMAGES = "off".
+  # Flow on the HOME LAPTOP. Runs in image mode "flow" (the package default; an empty mode counts as flow unless FLOW_RUNNER = "cloud").
+  # Skipped in the modes flow_cloud, qwen and cloudflare, or when FLOW_IMAGES = "off".
   # Small batches (flow-batch/run_shorts_laptop.js), with a runner and internet watch.
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow_laptop:
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode != 'cloudflare' && vars.FLOW_IMAGES != 'off' && vars.FLOW_RUNNER != 'cloud'
+    if: needs.prepare.outputs.flow == 'true' && (needs.prepare.outputs.image_mode == 'flow' || (needs.prepare.outputs.image_mode == '' && vars.FLOW_RUNNER != 'cloud')) && vars.FLOW_IMAGES != 'off'
     runs-on: self-hosted
     timeout-minutes: 210
     outputs:
@@ -401,11 +413,12 @@ jobs:
           echo "Deleted the local images (they are on Google Drive)."
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # OLD cloud Flow job (Playwright Chromium on a GitHub VM). Only when FLOW_RUNNER = "cloud" (flow mode, FLOW_IMAGES not "off").
+  # Flow on a GITHUB VM (Playwright Chromium on ubuntu). Runs in image mode "flow_cloud" (or an empty mode while FLOW_RUNNER = "cloud").
+  # Skipped in the modes flow, qwen and cloudflare, or when FLOW_IMAGES = "off".
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode != 'cloudflare' && vars.FLOW_IMAGES != 'off' && vars.FLOW_RUNNER == 'cloud'
+    if: needs.prepare.outputs.flow == 'true' && (needs.prepare.outputs.image_mode == 'flow_cloud' || (needs.prepare.outputs.image_mode == '' && vars.FLOW_RUNNER == 'cloud')) && vars.FLOW_IMAGES != 'off'
     runs-on: ubuntu-24.04
     timeout-minutes: 125
     steps:
@@ -621,18 +634,29 @@ jobs:
           chmod +x "$HOME/bin/rclone"
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
+      # Stops the run at once, with a clear message, when the package asks for an image maker whose keys are missing (qwen, cloudflare).
       - name: Check the image keys (names only, never the values)
         env:
+          IMAGE_MODE: ${{ needs.prepare.outputs.image_mode }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           QWEN_API_URL: ${{ secrets.QWEN_API_URL }}
           QWEN_API_TOKEN: ${{ secrets.QWEN_API_TOKEN }}
         run: |
-          if [ -n "$QWEN_API_URL" ] && [ -n "$QWEN_API_TOKEN" ]; then echo "QWEN_API_URL and QWEN_API_TOKEN are set: Qwen-Image-2512 on Modal makes the images first"; else echo "::warning::Secret QWEN_API_URL or QWEN_API_TOKEN is not set, the Qwen Modal provider is skipped"; fi
-          if [ -n "$CF_API_TOKEN" ]; then echo "CF_API_TOKEN is set: Cloudflare FLUX.2 [klein] 4B is the next provider"; else echo "::warning::Secret CF_API_TOKEN is not set, Cloudflare is skipped and only the free fallbacks make the images"; fi
+          if [ "$IMAGE_MODE" = "qwen" ] && { [ -z "$QWEN_API_URL" ] || [ -z "$QWEN_API_TOKEN" ]; }; then
+            echo "::error::image_mode is qwen but the secret QWEN_API_URL or QWEN_API_TOKEN is not set. Add both, or change the package image_mode."
+            exit 1
+          fi
+          if [ "$IMAGE_MODE" = "cloudflare" ] && { [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; }; then
+            echo "::error::image_mode is cloudflare but the secret CF_ACCOUNT_ID or CF_API_TOKEN is not set. Add both, or change the package image_mode."
+            exit 1
+          fi
+          if [ -n "$QWEN_API_URL" ] && [ -n "$QWEN_API_TOKEN" ]; then echo "QWEN_API_URL and QWEN_API_TOKEN are set: Qwen-Image-2512 on Modal is available"; else echo "::warning::Secret QWEN_API_URL or QWEN_API_TOKEN is not set, the Qwen Modal provider is skipped"; fi
+          if [ -n "$CF_API_TOKEN" ]; then echo "CF_API_TOKEN is set: Cloudflare FLUX.2 [klein] 4B is available"; else echo "::warning::Secret CF_API_TOKEN is not set, Cloudflare is skipped and only the free fallbacks make the images"; fi
 
       - name: Image mode and Flow status
         run: |
-          echo "Image mode: ${{ needs.prepare.outputs.image_mode || 'flow (default)' }}; Flow laptop job: ${{ needs.flow_laptop.result }}"
+          echo "Image mode: ${{ needs.prepare.outputs.image_mode || 'flow (default)' }}; Flow laptop job: ${{ needs.flow_laptop.result }}; Flow cloud job: ${{ needs.flow.result }}"
           if [ "${{ needs.flow_laptop.outputs.flow_aborted }}" = "true" ]; then
             echo "::warning::The Flow job was stopped (laptop runner or internet lost). The pictures Flow did not make are made by the other image providers from the molded prompts."
           fi
@@ -691,16 +715,19 @@ jobs:
           # NVIDIA image making is removed: drop "nvidia" from the order even if the SHORTS_IMAGE_ORDER variable still names it.
           ORDER="$(printf '%s' "$IMAGE_PROVIDER_ORDER" | tr ',' '\n' | tr -d ' ' | grep -vix 'nvidia' | paste -sd, -)"
           export IMAGE_PROVIDER_ORDER="${ORDER:-qwenmodal,cloudflare,pollinations,hfspace}"
-          echo "Image provider order: $IMAGE_PROVIDER_ORDER"
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             export PACKAGE="$(cat jobs/package.json)"
           fi
-          # Image mode: in flow mode the pictures Flow did not make are made by the providers above from the SAME fields, molded for the
-          # open-weight models (pipeline/image_mode.py). In cloudflare mode the package is used as written. Never fails: on a problem the
-          # package is used as written.
+          # Image mode: in the flow modes the pictures Flow did not make are made by the providers of the order above from the SAME fields, molded
+          # for the open-weight models (pipeline/image_mode.py). In the qwen and cloudflare modes the package is used as written. Never fails:
+          # on a problem the package is used as written.
           if [ -n "${PACKAGE:-}" ]; then
             MOLDED="$(printf '%s' "$PACKAGE" | python pipeline/image_mode.py cloudflare)" && [ -n "$MOLDED" ] && export PACKAGE="$MOLDED" || true
+            # qwen and cloudflare modes: that ONE provider is the only one tried (no other provider, no SHORTS_IMAGE_ORDER).
+            ONLY="$(printf '%s' "$PACKAGE" | python pipeline/image_mode.py order 2>/dev/null || true)"
+            if [ -n "$ONLY" ]; then export IMAGE_PROVIDER_ORDER="$ONLY"; fi
           fi
+          echo "Image provider order: $IMAGE_PROVIDER_ORDER"
           if [ -d flow_in ]; then
             export FLOW_DIR="$PWD/flow_in"
             export RENDER_SCRIPT="$PWD/render_hindi_flow.py"
