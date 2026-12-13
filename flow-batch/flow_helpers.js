@@ -96,6 +96,76 @@ async function closePopover(pg) {
   return !(await popoverOpen(pg));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// FLOW'S SETTINGS POPOVER, current layout (seen in the debug files of 2026-12-13): "Image | Video" tabs, then a RATIO DROPDOWN
+// ("16:9 arrow_drop_down"), a MODEL DROPDOWN ("Nano Banana 2 Lite arrow_drop_down") and the count buttons x1 x2 x3 x4.
+// The ratio and the model are therefore NOT lists of buttons any more: the dropdown must be opened first, then the option picked.
+// The old way (click a button named "9:16") found nothing, so the ratio never changed and the model only changed by luck.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+// Marks the dropdown button of the popover (kind "ratio" or "model") with data-cw-trigger so it can be clicked exactly.
+// The composer chip is never marked: it shows "xN", the dropdown buttons show "arrow_drop_down".
+async function tagTrigger(pg, kind) {
+  return pg.evaluate((kind) => {
+    document.querySelectorAll("[data-cw-trigger]").forEach((e) => e.removeAttribute("data-cw-trigger"));
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const txt = (e) => (e.innerText || e.textContent || "").replace(/\s+/g, " ").trim();
+    const re = kind === "ratio" ? /\b\d{1,2}:\d{1,2}\b/ : /nano banana|imagen|veo|omni|banana/i;
+    const all = [...document.querySelectorAll('button,[role="button"],[role="combobox"],[aria-haspopup]')].filter((e) => vis(e) && re.test(txt(e)) && !/\bx\s*\d\b/i.test(txt(e)));
+    let cands = all.filter((e) => /arrow_drop_down|arrow_drop_up/.test(txt(e)));
+    if (!cands.length) cands = all.filter((e) => e.getAttribute("aria-haspopup") || e.getAttribute("aria-expanded") !== null);
+    cands.sort((a, b) => txt(a).length - txt(b).length);
+    if (!cands.length) return false;
+    cands[0].setAttribute("data-cw-trigger", kind);
+    return true;
+  }, kind).catch(() => false);
+}
+
+// Opens the ratio or model dropdown. Returns true when its button was found and clicked.
+async function openDropdown(pg, kind) {
+  if (!(await tagTrigger(pg, kind))) return false;
+  try {
+    await pg.locator('[data-cw-trigger="' + kind + '"]').first().click({ timeout: 3000 });
+  } catch (e) { return false; }
+  await pg.waitForTimeout(800);
+  return true;
+}
+
+// Picks an option of the open dropdown (menu item / option / radio first, then text inside the newest pop-up layer).
+async function pickOption(pg, re) {
+  for (const role of ["menuitemradio", "menuitem", "option", "radio"]) {
+    const l = pg.getByRole(role, { name: re });
+    if (!(await l.count().catch(() => 0))) continue;
+    try { await l.last().click({ timeout: 2500 }); return role; } catch (e) {}
+  }
+  const layers = pg.locator(LAYER_SEL);
+  const ln = await layers.count().catch(() => 0);
+  for (let i = ln - 1; i >= 0; i--) {
+    const t = layers.nth(i).getByText(re);
+    if (!(await t.count().catch(() => 0))) continue;
+    try { await t.last().click({ timeout: 2500 }); return "layer-text"; } catch (e) {}
+  }
+  return null;
+}
+
+// Makes sure the settings popover is open (a dropdown choice can close it).
+async function ensureOpen(pg) {
+  if (await popoverOpen(pg)) return true;
+  const c = await composerChip(pg);
+  if (!c) return false;
+  await c.click({ timeout: 3000 }).catch(() => {});
+  await pg.waitForTimeout(900);
+  return popoverOpen(pg);
+}
+
+// Writes what an open dropdown looks like (text + screenshot), so the next run shows the real option names. Never throws.
+async function dumpDropdown(pg, debugDir, name) {
+  try {
+    fs.writeFileSync(path.join(debugDir, "02c-dropdown-" + name + ".txt"), await layerText(pg));
+    await pg.screenshot({ path: path.join(debugDir, "02c-dropdown-" + name + ".png") }).catch(() => {});
+  } catch (e) {}
+}
+
 // The composer chip was not found: write what the page looks like (screenshot + visible buttons + open dialogs) so the cause can be seen.
 // At most 4 times per run. Never throws.
 let CHIP_DUMPS = 0;
@@ -119,7 +189,7 @@ async function dumpChipMissing(pg, debugDir, tag) {
   } catch (e) {}
 }
 
-// Flow's composer has two modes. In Flow Agent mode the box says "Describe your goal" (greeting "Hey <name>, what do you want to create?"),
+// Flow's composer has two modes. In Flow Agent mode the box says "Describe your goal" (greeting "Hey <n>, what do you want to create?"),
 // the sparkle switch "Flow agent" sits at its right end and there is NO model / ratio / count chip, so the prompts would go to the agent,
 // not to the image generator. This presses the "Flow agent" switch once to leave agent mode. It is only called when the chip is missing, so a
 // switch that is already off is never pressed. Never throws. Returns true when the switch was pressed.
@@ -216,26 +286,52 @@ async function applyFlowSettings(pg, want, debugDir) {
         fs.writeFileSync(path.join(debugDir, "02b-settings-popover-text.txt"), await layerText(pg));
         await pg.screenshot({ path: path.join(debugDir, "02b-settings-open.png") }).catch(() => {});
         const html = await pg.evaluate(() => {
-          const el = [...document.querySelectorAll("button,[role]")].find((e) => /9:16/.test(e.innerText || ""));
-          let p = el; for (let i = 0; i < 4 && p && p.parentElement; i++) p = p.parentElement;
+          const el = [...document.querySelectorAll("div,section")].reverse().find((e) => /generating will use/i.test(e.innerText || "") && (e.innerText || "").length < 400);
+          let p = el; for (let i = 0; i < 2 && p && p.parentElement; i++) p = p.parentElement;
           return p ? p.outerHTML.slice(0, 9000) : "";
         }).catch(() => "");
         fs.writeFileSync(path.join(debugDir, "02b-popover.html"), html);
       }
 
+      // 1) MODEL: open the model dropdown, pick the wanted model.
       if (!ok.model) {
-        const layer = pg.locator(LAYER_SEL);
-        const scope = (await layer.count().catch(() => 0)) > 0 ? layer.last() : pg;
-        let r = await tryClick(scope, modelRe);
-        if (!r) { // open the model dropdown, then pick from anywhere on the page
-          await tryClick(pg, /arrow_drop_down/i); await pg.waitForTimeout(700);
-          r = await tryClick(pg, modelRe);
+        await ensureOpen(pg);
+        let r = null;
+        if (await openDropdown(pg, "model")) {
+          if (attempt === 1) await dumpDropdown(pg, debugDir, "model");
+          r = await pickOption(pg, modelRe);
+          note("model dropdown pick: " + r);
+          if (!r) await pg.keyboard.press("Escape").catch(() => {});
+        } else {
+          // Older layout (no dropdown button found): the model is a plain control inside the popover.
+          const layer = pg.locator(LAYER_SEL);
+          const scope = (await layer.count().catch(() => 0)) > 0 ? layer.last() : pg;
+          r = await tryClick(scope, modelRe);
+          note("model click (old layout): " + r);
         }
-        note("model click: " + r);
         await pg.waitForTimeout(800);
       }
-      if (!ok.icon) { note("ratio " + asp.label + " click: " + (await tryClick(pg, ratioRe))); await pg.waitForTimeout(500); }
-      if (!ok.count) { note("count x" + want.count + " click: " + (await tryClick(pg, countRe))); await pg.waitForTimeout(500); }
+      // 2) RATIO: open the ratio dropdown, pick the wanted ratio.
+      if (!ok.icon) {
+        await ensureOpen(pg);
+        let r = null;
+        if (await openDropdown(pg, "ratio")) {
+          if (attempt === 1) await dumpDropdown(pg, debugDir, "ratio");
+          r = await pickOption(pg, ratioRe);
+          note("ratio " + asp.label + " dropdown pick: " + r);
+          if (!r) await pg.keyboard.press("Escape").catch(() => {});
+        } else {
+          r = await tryClick(pg, ratioRe);
+          note("ratio " + asp.label + " click (old layout): " + r);
+        }
+        await pg.waitForTimeout(600);
+      }
+      // 3) COUNT: the buttons x1 x2 x3 x4.
+      if (!ok.count) {
+        await ensureOpen(pg);
+        note("count x" + want.count + " click: " + (await tryClick(pg, countRe)));
+        await pg.waitForTimeout(500);
+      }
     }
 
     await closePopover(pg);
