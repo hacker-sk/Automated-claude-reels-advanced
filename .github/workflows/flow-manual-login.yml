@@ -7,14 +7,21 @@ concurrency:
   cancel-in-progress: false
 jobs:
   login:
-    # Sign-in on the home laptop: real Google Chrome opens on the laptop. When the repository secrets FLOW_GOOGLE_EMAIL and FLOW_GOOGLE_PASSWORD
-    # are set, the Gmail address and the password are typed automatically on Google's sign-in page and you only finish what Google asks for on
-    # top (phone prompt, code, video selfie); without the secrets you sign in completely by hand. The browser is then
-    # LEFT OPEN on purpose (ZAPI Flow extension loaded): Flow Batch Images and the Long Landscape Video flow step (browser_mode live) work inside
-    # that same signed-in browser / profile folder, because every copy of the session (cookies, secret) was rejected by Google in tests.
-    # Do not close that window; after a reboot or when it is closed, the next run reopens Chrome from the same profile and you stay signed in.
-    # Run this workflow again only when Google signs you out. Needs the runner to be started with run.cmd / the Startup script in your signed-in
-    # Windows session (a Windows service has no screen); the second step checks that.
+    # Sign-in on the home laptop: real Google Chrome opens on the laptop and a sign-in guard works through Google's pages like a person
+    # (curved mouse moves, uneven typing, scrolling): it presses Flow's Sign in, types the Gmail address and the password (secrets
+    # FLOW_GOOGLE_EMAIL / FLOW_GOOGLE_PASSWORD), clicks through the extra screens (recovery info, passkey offer, privacy / terms, welcome,
+    # "protect your account") with Skip / Not now / I agree / Got it / Continue, ticks "I agree" boxes and scrolls when needed.
+    # 2-step verification: with the secret FLOW_GOOGLE_TOTP_SECRET (the authenticator setup key) the 6-digit code is typed for you; without it,
+    # "tap Yes on your phone" and "tap the number" prompts are waited for and the number shown on the screen is written to THIS RUN'S LOG in
+    # capital letters (open the run in the GitHub app to read it), "Resend it" is pressed after 100 s. Captcha, SMS codes and video selfies
+    # are announced in the log and left to you in the window.
+    # The browser is then LEFT OPEN on purpose (ZAPI Flow extension loaded): Flow Batch Images and the Long Landscape Video flow step
+    # (browser_mode live) work inside that same signed-in browser / profile folder, because every copy of the session (cookies, secret) was
+    # rejected by Google in tests. Do not close that window; after a reboot or when it is closed, the next run reopens Chrome from the same
+    # profile and you stay signed in. Run this workflow again only when Google signs you out. Screenshots of the prompts stay on the laptop
+    # (flow-batch/debug-login), they are not uploaded. Variables to switch parts off: MANUAL_LOGIN_AUTOFILL=off, MANUAL_LOGIN_GUARD=off.
+    # Needs the runner to be started with run.cmd / the Startup script in your signed-in Windows session (a Windows service has no screen);
+    # the second step checks that.
     runs-on: self-hosted
     timeout-minutes: 30
     defaults:
@@ -54,10 +61,13 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install chromium
-      - name: Sign in (Chrome opens on the laptop, Gmail and password are typed automatically, you finish any Google check)
+      - name: Sign in (Chrome opens on the laptop, the sign-in guard works through Google's pages, 2-step prompts are waited for)
         working-directory: flow-batch
         env:
           MANUAL_LOGIN_WAIT_MIN: "20"
           FLOW_GOOGLE_EMAIL: ${{ secrets.FLOW_GOOGLE_EMAIL }}
           FLOW_GOOGLE_PASSWORD: ${{ secrets.FLOW_GOOGLE_PASSWORD }}
+          FLOW_GOOGLE_TOTP_SECRET: ${{ secrets.FLOW_GOOGLE_TOTP_SECRET }}
+          MANUAL_LOGIN_AUTOFILL: ${{ vars.MANUAL_LOGIN_AUTOFILL }}
+          MANUAL_LOGIN_GUARD: ${{ vars.MANUAL_LOGIN_GUARD }}
         run: node manual_login.js
