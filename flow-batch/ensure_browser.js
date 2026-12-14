@@ -7,6 +7,12 @@
 // It uses the REAL Google Chrome when it is installed (flow-batch/chrome-profile, ZAPI FLOW installed once from the Chrome Web Store by
 // Flow Manual Login), otherwise Playwright's Chromium (flow-batch/profile, extension loaded from the folder). See chrome_path.js for why.
 //
+// DIRECT ENGINE (2026-12-14): when the image engine is "direct" (flow-batch/image_engine.txt says direct, or FLOW_ENGINE=direct) and the
+// browser is Playwright's Chromium (Flow Cloud), the browser is started WITHOUT the ZAPI FLOW extension (--disable-extensions, no
+// --load-extension), because the images are then made by typing into Flow's own prompt box (run_flow_direct.js) and an extension that is not
+// used must not be in the browser at all. A browser that was already open is checked: if it runs an extension, this script stops.
+// The laptop job (real Chrome) is not affected.
+//
 // BACKGROUND MODE (FLOW_WINDOW, workflow input "window_mode", default hidden):
 //   hidden  : the real Chrome is (re)started with its window placed far outside every monitor, so you never see it and can use the laptop
 //             and your own Chrome normally. It is NOT headless (Flow's reCAPTCHA rejects headless and Playwright's Chromium) and NOT
@@ -45,6 +51,13 @@ const SESS_FILE = path.join(__dirname, "session", "cookies.json");
 const EXT_DIR = path.resolve(__dirname, "extension", "zapi-flow");
 const START_URL = "https://flow.google.com/";
 const HIDDEN = (process.env.FLOW_WINDOW || "hidden").toLowerCase() !== "visible";
+// Image engine (same switch as run_long_cloud.js): FLOW_ENGINE, else the word in image_engine.txt. "direct" = no extension in the browser.
+const ENGINE = (() => {
+  const e = String(process.env.FLOW_ENGINE || "").trim().toLowerCase();
+  if (e) return e;
+  try { return fs.readFileSync(path.join(__dirname, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
+})();
+const NO_EXT = ENGINE === "direct" && !CHROME; // Flow Cloud (Playwright Chromium) only; the laptop's real Chrome keeps its extension
 const OFF = -12000; // far outside every monitor (not -32000: Windows uses that position for minimized windows)
 const BG_FLAGS = [
   "--disable-features=CalculateNativeWinOcclusion",
@@ -134,6 +147,7 @@ async function moveOffscreen(ctx) {
 (async () => {
   log(CHROME ? "Browser: the real Google Chrome (" + CHROME + "), profile " + PROFILE : "Browser: Playwright's Chromium (Google Chrome not found or FLOW_BROWSER=chromium), profile " + PROFILE);
   log("Window mode: " + (HIDDEN ? "hidden (off-screen, background flags on)" : "visible"));
+  if (NO_EXT) log("Image engine: direct - the ZAPI FLOW extension will NOT be loaded in this browser.");
   let started = false;
   let open = await portAnswers();
   if (open && HIDDEN) {
@@ -158,7 +172,10 @@ async function moveOffscreen(ctx) {
     log("No browser is open (reboot, closed window or restart for hidden mode): starting it again from the saved profile.");
     const args = ["--user-data-dir=" + PROFILE, "--remote-debugging-port=" + PORT, "--no-first-run", "--no-default-browser-check", "--window-size=1440,1020"];
     if (HIDDEN) args.push(...BG_FLAGS);
-    if (!CHROME) {
+    if (NO_EXT) {
+      args.push("--disable-extensions"); // no extension of any kind in this browser (direct engine)
+      log("Direct engine: started with --disable-extensions, the ZAPI FLOW extension is not loaded.");
+    } else if (!CHROME) {
       if (fs.existsSync(path.join(EXT_DIR, "manifest.json"))) args.push("--disable-extensions-except=" + EXT_DIR, "--load-extension=" + EXT_DIR);
       else log("::warning::ZAPI Flow extension not found in " + EXT_DIR);
     }
@@ -219,6 +236,19 @@ async function moveOffscreen(ctx) {
     log("ZAPI FLOW extension found in Chrome (id " + CHROME_EXT_ID + ").");
     // Later steps of this job: the batch uses this id (the Web Store id, not the id of an unpacked folder).
     try { if (process.env.GITHUB_ENV) fs.appendFileSync(process.env.GITHUB_ENV, "EXT_ID=" + CHROME_EXT_ID + "\n"); } catch (e) {}
+  }
+
+  // Direct engine: make sure no extension runs in this browser. A browser started above carries --disable-extensions; one that was already
+  // open (visible mode) could still have the extension, so it is checked and the run stops instead of going on with it.
+  if (NO_EXT) {
+    if (started) {
+      log("Checked: this browser was started with --disable-extensions (direct engine).");
+    } else {
+      await sleep(2000);
+      const running = ctx.serviceWorkers().map((w) => w.url()).filter((u) => /^chrome-extension:\/\//.test(u));
+      if (running.length) throw new Error("Direct engine needs a browser WITHOUT the ZAPI FLOW extension, but the browser that is already open runs an extension (" + running[0].slice(0, 70) + "). Close that browser and run again.");
+      log("Checked: no extension is running in the browser that was already open (direct engine).");
+    }
   }
 
   // Keep the newest copy of the cookies for the next restart.
