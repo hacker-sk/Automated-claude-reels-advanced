@@ -2,10 +2,16 @@
 // Random-site browsing while a laptop Flow job only waits ("pause browsing").
 //
 // Instead of leaving the Flow page open and idle during a pause or a wait, a TEMPORARY tab is opened in the signed-in Chrome. It visits a few random
-// image / art / design sites (warm_sites.js, the same pool as the browser warm-up before Flow), moves the mouse along curved paths (human.js),
-// scrolls in small steps and now and then clicks a plain link of the same site. When the time is up the tab is closed and the Flow tab is brought
-// back to the front. The Flow tab itself is never closed, reloaded or navigated away, so the next batch / retry continues in the same project.
-// Every wait still lasts its full time: whatever browsing does not use is slept.
+// image / art / design sites (warm_sites.js, the same pool as the browser warm-up before Flow) and behaves like a person who is looking at the page:
+//   - it READS THE SCREEN: it looks for the headings and text paragraphs that are visible, moves the mouse onto them, follows a line of text with
+//     small wobbles and stays there for about as long as the text would take to read (more words = longer);
+//   - it scrolls the way a hand on a wheel does: short and long scrolls (up to several screens) in bursts that start fast and slow down, a glance at
+//     what appeared, now and then a bit back up, and sometimes PageDown / Space instead of the wheel;
+//   - it clicks only REAL things it has seen: a card title, a link with a readable text, a heading link, a "Show more" / "Next" style button or a tab.
+//     The mouse first travels there on a curved path, hovers for a moment, and only then clicks. On the new page it looks around for a few seconds and
+//     often goes back (browser Back) like a person who just wanted to peek.
+// When the time is up the tab is closed and the Flow tab is brought back to the front. The Flow tab itself is never closed, reloaded or navigated away,
+// so the next batch / retry continues in the same project. Every wait still lasts its full time: whatever browsing does not use is slept.
 //
 // Two ways to use it:
 //   node pause_browse.js <seconds>      attaches to the signed-in Chrome over CDP (port FLOW_LIVE_PORT, default 9333) - used for the pause between
@@ -13,8 +19,8 @@
 //   require("./pause_browse").waitBrowsing(context, flowPage, ms)
 //                                       inside the Flow batch process (run_flow_patched.js, patch 14) for the wait before a block retry.
 //                                       Only browses when FLOW_PAUSE_BROWSE=on, otherwise it is a plain wait.
-// Safety: only links of the SAME site are clicked, never anything that looks like login / sign-up / cart / share / download / a file / a video page;
-// pop-up tabs are closed, dialogs are dismissed, downloads are cancelled, and every video / audio element is muted and paused.
+// Safety: only links / buttons of the SAME site are clicked, never anything that looks like login / sign-up / cart / share / download / a file / a video page,
+// never a form submit; pop-up tabs are closed, dialogs are dismissed, downloads are cancelled, and every video / audio element is muted and paused.
 // Switch off: FLOW_PAUSE_BROWSE=off (the laptop scripts set it to "on" unless it is already "off").
 "use strict";
 const http = require("http");
@@ -42,15 +48,28 @@ function sitePool() {
   return list;
 }
 
-// Runs inside the page: same-site links that are visible, inside the window, not covered by anything, and harmless to click.
-function pickLinks() {
-  const bad = /(log-?in|sign-?(in|up|out)|register|logout|cart|checkout|subscribe|account|settings|delete|download|upload|donate|share|print|oauth|premium|pricing|join)/i;
+// Runs inside the page: the REAL things a person could click on this screen - same-site links with a readable text (card titles, heading links,
+// menu entries), image links with an alt text, and harmless "Show more / Next / tab" buttons. Visible, inside the window, not covered by anything.
+function pickTargets() {
+  const bad = /(log-?in|sign-?(in|up|out)|register|logout|log out|cart|checkout|subscribe|account|settings|delete|download|upload|donate|share|print|oauth|premium|pricing|join|buy|order|pay)/i;
   const file = /\.(zip|pdf|exe|dmg|apk|mp3|mp4|mov|avi|mkv|rar|7z|msi|iso|jpe?g|png|gif|webp|svg|csv|xlsx?|docx?|pptx?)(\?|#|$)/i;
   const media = /\/(watch|shorts|live|embed)\b/i;
+  const safeButton = /^(show more|load more|see more|read more|view more|view all|see all|more|next|older|newer|expand|popular|latest|trending|new|top|featured|photos|images|illustrations|articles)$/i;
   const vw = window.innerWidth, vh = window.innerHeight;
   const out = [];
+  const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  const placed = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 24 || r.height < 14 || r.top < 60 || r.bottom > vh - 24 || r.left < 8 || r.right > vw - 8) return null;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") return null;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const top = document.elementFromPoint(cx, cy);
+    if (!top || !(top === el || el.contains(top))) return null;
+    return { x: cx, y: cy, w: r.width, h: r.height };
+  };
   const links = document.querySelectorAll("a[href]");
-  for (let i = 0; i < links.length && out.length < 40; i++) {
+  for (let i = 0; i < links.length && out.length < 60; i++) {
     const a = links[i];
     let u;
     try { u = new URL(a.href); } catch (e) { continue; }
@@ -59,15 +78,44 @@ function pickLinks() {
     if (a.hasAttribute("download")) continue;
     const t = a.getAttribute("target");
     if (t && t !== "_self") continue;
-    if (bad.test(u.pathname + u.search) || file.test(u.pathname) || media.test(u.pathname)) continue;
-    const r = a.getBoundingClientRect();
-    if (r.width < 24 || r.height < 14 || r.top < 70 || r.bottom > vh - 24 || r.left < 8 || r.right > vw - 8) continue;
-    const cs = getComputedStyle(a);
-    if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") continue;
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    const el = document.elementFromPoint(cx, cy);
-    if (!el || !(el === a || a.contains(el))) continue;
-    out.push({ x: cx, y: cy, w: r.width, h: r.height });
+    const img = a.querySelector("img[alt]");
+    const label = clean(a.innerText) || clean(a.getAttribute("aria-label")) || clean(a.getAttribute("title")) || (img ? clean(img.getAttribute("alt")) : "");
+    if (label.length < 3) continue; // only things with a readable title / text, like a person would pick
+    if (bad.test(u.pathname + u.search) || bad.test(label) || file.test(u.pathname) || media.test(u.pathname)) continue;
+    const pos = placed(a);
+    if (!pos) continue;
+    const heading = !!(a.closest("h1,h2,h3,h4") || a.querySelector("h1,h2,h3,h4"));
+    const inNav = !!a.closest("nav,header");
+    out.push(Object.assign(pos, { label: label.slice(0, 50), kind: heading ? "title" : inNav ? "menu" : "link", prio: heading ? 3 : (clean(a.innerText) ? 2 : 1) }));
+  }
+  const btns = document.querySelectorAll('button,[role="button"],[role="tab"],summary');
+  for (let i = 0; i < btns.length && out.length < 80; i++) {
+    const b = btns[i];
+    const label = clean(b.innerText || b.getAttribute("aria-label"));
+    if (!safeButton.test(label) || bad.test(label)) continue;
+    if (b.matches('[type="submit"]') || (b.tagName === "BUTTON" && b.getAttribute("type") !== "button" && b.closest("form"))) continue;
+    if (b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+    const pos = placed(b);
+    if (!pos) continue;
+    out.push(Object.assign(pos, { label: label.slice(0, 40), kind: "button", prio: 2 }));
+  }
+  return out;
+}
+
+// Runs inside the page: the text blocks (headings, paragraphs, list items, captions) that are visible now, with their word counts.
+function readBlocks() {
+  const vh = window.innerHeight, vw = window.innerWidth;
+  const out = [];
+  const els = document.querySelectorAll("h1,h2,h3,p,li,figcaption,blockquote");
+  for (let i = 0; i < els.length && out.length < 14; i++) {
+    const el = els[i];
+    const text = (el.innerText || "").replace(/\s+/g, " ").trim();
+    if (text.length < 25) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 120 || r.height < 12 || r.top < 60 || r.bottom > vh - 20 || r.left < 0 || r.right > vw) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.display === "none") continue;
+    out.push({ x: r.left, y: r.top, w: r.width, h: Math.min(r.height, 80), words: text.split(" ").length, tag: el.tagName });
   }
   return out;
 }
@@ -92,47 +140,129 @@ async function moveMouse(page, x, y) {
   await page.mouse.move(x, y, { steps: 12 });
 }
 
-async function scrollSome(page, until) {
-  const v = await viewport(page);
-  await moveMouse(page, rand(v.w * 0.25, v.w * 0.75), rand(v.h * 0.3, v.h * 0.75));
-  const up = Math.random() < 0.15;
-  const total = rand(250, 750) * (up ? -0.6 : 1);
-  const steps = 3 + Math.floor(Math.random() * 4);
-  for (let i = 0; i < steps && Date.now() < until; i++) {
-    await page.mouse.wheel(0, total / steps + rand(-20, 20));
-    await sleep(rand(70, 220));
+// LOOK AT THE SCREEN: pick one to three visible text blocks (top to bottom), put the mouse on the start of the line, drift along it with small
+// wobbles like an eye-follow, and stay as long as the text would take to read (about 0.2-0.3 s per word, between 1.5 and 9 s).
+async function readScreen(page, until, stats) {
+  let blocks = [];
+  try { blocks = await page.evaluate(readBlocks); } catch (e) { return false; }
+  if (!blocks || !blocks.length) { await sleep(Math.min(rand(800, 2000), until - Date.now())); return false; }
+  blocks.sort((a, b) => a.y - b.y);
+  const take = Math.min(blocks.length, 1 + Math.floor(Math.random() * 3));
+  const start = Math.floor(Math.random() * Math.max(1, blocks.length - take + 1));
+  for (let k = start; k < start + take && Date.now() < until; k++) {
+    const b = blocks[k];
+    const y = b.y + Math.min(b.h, 40) * rand(0.35, 0.65);
+    await moveMouse(page, b.x + rand(8, Math.min(60, b.w * 0.2)), y);
+    const along = 1 + Math.floor(Math.random() * 2);
+    for (let j = 1; j <= along && Date.now() < until; j++) {
+      await sleep(rand(250, 700));
+      await moveMouse(page, b.x + b.w * Math.min(0.9, (j / (along + 0.6)) * rand(0.7, 1)), y + rand(-4, 4));
+    }
+    const readMs = Math.max(1500, Math.min(9000, b.words * rand(180, 300)));
+    await sleep(Math.min(readMs, until - Date.now()));
+    stats.reads++;
   }
-}
-
-async function clickSomething(page) {
-  let cands = [];
-  try { cands = await page.evaluate(pickLinks); } catch (e) { return false; }
-  if (!cands || !cands.length) return false;
-  const c = cands[Math.floor(Math.random() * cands.length)];
-  const x = c.x + rand(-c.w * 0.25, c.w * 0.25);
-  const y = c.y + rand(-c.h * 0.2, c.h * 0.2);
-  await moveMouse(page, x, y);
-  await sleep(rand(120, 450));
-  await page.mouse.click(x, y, { delay: Math.round(rand(40, 120)) });
-  await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
   return true;
 }
 
-// Stays on the current page until `until`: scrolls, moves the mouse, reads (pauses), and clicks a safe link at most twice.
+// A hand on the wheel: one or more bursts, each fast at the start and slowing down, a glance at what appeared after each burst; 15-20% of the
+// scrolls go back up a little. Sometimes 1.5 to 5 screens in total ("long scroll").
+async function longScroll(page, until, stats) {
+  const v = await viewport(page);
+  await moveMouse(page, rand(v.w * 0.25, v.w * 0.75), rand(v.h * 0.3, v.h * 0.75));
+  const dir = Math.random() < 0.18 ? -1 : 1;
+  let remaining = v.h * rand(1.5, 5) * (dir < 0 ? 0.5 : 1);
+  while (remaining > 40 && Date.now() < until) {
+    const burst = Math.min(remaining, rand(v.h * 0.35, v.h * 1.1));
+    const steps = 6 + Math.floor(Math.random() * 8);
+    for (let i = 0; i < steps && Date.now() < until; i++) {
+      const slow = 1.5 - i / steps; // starts at 1.5x, ends at 0.5x of the average step
+      await page.mouse.wheel(0, dir * (burst / steps) * slow + rand(-12, 12));
+      await sleep(rand(30, 110) + i * 9);
+    }
+    remaining -= burst;
+    await sleep(Math.min(rand(900, 3500), until - Date.now())); // glance at what appeared
+  }
+  stats.longScrolls++;
+}
+
+// A short scroll, or a key press (PageDown / Space / ArrowDown) the way keyboard users move through a page.
+async function shortScroll(page, until, stats) {
+  if (Math.random() < 0.25) {
+    const keys = ["PageDown", "Space", "ArrowDown", "ArrowDown"];
+    const n = 1 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n && Date.now() < until; i++) {
+      await page.keyboard.press(keys[Math.floor(Math.random() * keys.length)]).catch(() => {});
+      await sleep(Math.min(rand(500, 1500), until - Date.now()));
+    }
+  } else {
+    const v = await viewport(page);
+    await moveMouse(page, rand(v.w * 0.25, v.w * 0.75), rand(v.h * 0.3, v.h * 0.75));
+    const total = rand(200, 600) * (Math.random() < 0.15 ? -0.6 : 1);
+    const steps = 3 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < steps && Date.now() < until; i++) {
+      await page.mouse.wheel(0, total / steps + rand(-20, 20));
+      await sleep(rand(70, 220));
+    }
+  }
+  stats.scrolls++;
+}
+
+// Clicks something REAL that was found on the screen (a card title, a heading link, a text link, a "Show more" style button): weighted towards
+// titles, the mouse travels there on a curved path, adjusts a little, hovers, then clicks. A new page is looked at for a few seconds and
+// usually left again with the browser's Back button. Returns true when something was clicked.
+async function clickReal(page, until, stats) {
+  let cands = [];
+  try { cands = await page.evaluate(pickTargets); } catch (e) { return false; }
+  if (!cands || !cands.length) return false;
+  const pool = [];
+  for (const c of cands) for (let i = 0; i < c.prio; i++) pool.push(c); // titles are picked more often than plain links
+  const c = pool[Math.floor(Math.random() * pool.length)];
+  const x = c.x + rand(-c.w * 0.25, c.w * 0.25);
+  const y = c.y + rand(-c.h * 0.2, c.h * 0.2);
+  await moveMouse(page, x + rand(-30, 30), y + rand(-12, 12)); // approach, then settle on the target
+  await sleep(rand(150, 400));
+  await moveMouse(page, x, y);
+  await sleep(rand(350, 1100)); // hover, like deciding
+  const before = page.url();
+  await page.mouse.click(x, y, { delay: Math.round(rand(40, 120)) });
+  stats.clicks++;
+  stats.labels.push(c.kind + ": " + c.label);
+  await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
+  await sleep(Math.min(rand(1200, 2500), until - Date.now()));
+  if (page.url() !== before && Date.now() < until) {
+    // new page: look around for a few seconds
+    const lookUntil = Math.min(until, Date.now() + rand(9000, 22000));
+    await readScreen(page, lookUntil, stats).catch(() => {});
+    if (Date.now() < lookUntil) await shortScroll(page, lookUntil, stats).catch(() => {});
+    if (Date.now() < lookUntil) await readScreen(page, lookUntil, stats).catch(() => {});
+    if (Math.random() < 0.6 && until - Date.now() > 6000) {
+      await page.goBack({ timeout: 8000, waitUntil: "domcontentloaded" }).catch(() => {});
+      await sleep(Math.min(rand(800, 1800), until - Date.now()));
+    }
+  }
+  return true;
+}
+
+// Stays on the current page until `until`: first looks at it (reads the screen), then mixes long scrolls, short scrolls / keys, reading, small mouse
+// drifts, pauses and - at most twice per page - a click on something real.
 async function dwell(page, until, stats) {
   let clicksHere = 0;
-  await sleep(Math.min(rand(1200, 3000), until - Date.now()));
+  await sleep(Math.min(rand(1500, 3500), until - Date.now()));
+  try { await readScreen(page, until, stats); } catch (e) {}
   while (Date.now() < until) {
     const r = Math.random();
     try {
-      if (r < 0.5) { await scrollSome(page, until); stats.scrolls++; }
-      else if (r < 0.7) {
+      if (r < 0.28) await longScroll(page, until, stats);
+      else if (r < 0.50) await readScreen(page, until, stats);
+      else if (r < 0.62) await shortScroll(page, until, stats);
+      else if (r < 0.70) {
         const v = await viewport(page);
         await moveMouse(page, rand(v.w * 0.1, v.w * 0.9), rand(v.h * 0.15, v.h * 0.85));
         stats.moves++;
-      } else if (r < 0.82 && clicksHere < 2 && until - Date.now() > 9000) {
-        if (await clickSomething(page)) { clicksHere++; stats.clicks++; }
-      } else await sleep(Math.min(rand(1500, 4500), until - Date.now()));
+      } else if (r < 0.84 && clicksHere < 2 && until - Date.now() > 12000) {
+        if (await clickReal(page, until, stats)) clicksHere++;
+      } else await sleep(Math.min(rand(1500, 5000), until - Date.now()));
     } catch (e) { await sleep(500); } // the page navigated or closed under us: carry on
     await sleep(Math.min(rand(500, 1800), until - Date.now()));
   }
@@ -156,7 +286,7 @@ async function backToFlow(ctx, flowPage) {
 
 // Browses in a temporary tab for about `ms` milliseconds, then closes it and brings the Flow tab back. Never throws. Returns what it did.
 async function browseFor(ctx, ms, flowPage) {
-  const stats = { sites: 0, scrolls: 0, clicks: 0, moves: 0 };
+  const stats = { sites: 0, scrolls: 0, longScrolls: 0, reads: 0, clicks: 0, moves: 0, labels: [] };
   const end = Date.now() + ms;
   if (ms < 20000) return stats;
   let page = null;
@@ -179,7 +309,7 @@ async function browseFor(ctx, ms, flowPage) {
         fails = 0;
         stats.sites++;
       } catch (e) { fails++; await sleep(1000); continue; }
-      await dwell(page, Date.now() + Math.min(rand(20000, 50000), end - TAIL_MS - Date.now()), stats);
+      await dwell(page, Date.now() + Math.min(rand(30000, 75000), end - TAIL_MS - Date.now()), stats);
     }
   } catch (e) {
     console.log("::warning::Pause browsing stopped early: " + String(e && e.message).slice(0, 140));
@@ -191,8 +321,10 @@ async function browseFor(ctx, ms, flowPage) {
 }
 
 function say(stats, started) {
-  console.log("Pause browsing: " + stats.sites + " site(s), " + stats.scrolls + " scroll(s), " + stats.clicks + " click(s), " + stats.moves + " mouse move(s) in " +
-    Math.round((Date.now() - started) / 1000) + " s - back on the Flow tab (FLOW_PAUSE_BROWSE=off to switch off)");
+  console.log("Pause browsing: " + stats.sites + " site(s), " + stats.reads + " text read(s), " + stats.longScrolls + " long scroll(s), " + stats.scrolls +
+    " short scroll(s)/key(s), " + stats.clicks + " click(s), " + stats.moves + " mouse move(s) in " + Math.round((Date.now() - started) / 1000) +
+    " s - back on the Flow tab (FLOW_PAUSE_BROWSE=off to switch off)");
+  if (stats.labels && stats.labels.length) console.log("Pause browsing clicked: " + stats.labels.slice(0, 8).join(" | "));
 }
 
 // For the Flow batch process: waits `ms` like flow.waitForTimeout would, browsing random sites in a temporary tab meanwhile when FLOW_PAUSE_BROWSE=on.
