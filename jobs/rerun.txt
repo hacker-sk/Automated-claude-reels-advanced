@@ -4,4 +4,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-last requested: 2026-12-13 (second run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud). Previous run cancelled by the user; flow-batch/flow_helpers.js now opens the ratio and model dropdowns before picking (new Flow settings layout)
+last requested: 2026-12-14 (third run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud). Settings: batches of 5 images, ZAPI delay 45-90 s between images, 2-6 min pauses with human-like browsing (pause_browse.js rewrite)
