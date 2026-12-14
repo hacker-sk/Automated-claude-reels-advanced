@@ -6,9 +6,11 @@
 // Used only when the package says image_mode "cloud" (the default) - see .github/workflows/long_landscape.yml, job flow_cloud.
 //
 // Differences to the laptop (all fixed here, nothing in the workflow or the repository variables changes them):
-//   - batches of 20 images (the last batch makes whatever is left, e.g. 7), not 26;
-//   - a random pause of 2 to 6 minutes between batches, not 1.5 to 2.5. The pause is spent browsing random sites (pause_browse.js attaches to
-//     the live browser on port 9333, opens a temporary tab, closes it and brings the Flow tab back);
+//   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
+//     makes whatever is left, e.g. 2), not 26;
+//   - a random pause of 2 to 6 minutes between batches, not 1.5 to 2.5. The pause is spent browsing random sites like a person (pause_browse.js
+//     attaches to the live browser on port 9333: it reads the screen, scrolls long and short, hovers and clicks real titles / buttons, then
+//     closes its temporary tab and brings the Flow tab back);
 //   - the browser is Playwright's Chromium with the ZAPI extension loaded from its folder (FLOW_BROWSER=chromium, set by the workflow), started
 //     by ensure_browser.js under xvfb, because the VM has no hand-installed Chrome.
 // Everything else is as on the laptop: ALL batches of a pass use the same Flow session and the same Flow tab (no reload between batches); Flow
@@ -22,7 +24,7 @@ const FILE = path.join(ROOT, "run_long_laptop.js");
 let src = fs.readFileSync(FILE, "utf8").replace(/\r\n/g, "\n").replace(/^#!.*\n/, "");
 
 const CHANGES = [
-  { name: "batch size 20", from: 'LONG_CHUNK: "26",', to: 'LONG_CHUNK: "20",' },
+  { name: "batch size 5", from: 'LONG_CHUNK: "26",', to: 'LONG_CHUNK: "5",' },
   { name: "pause minimum 2 min", from: 'FLOW_LONG_PAUSE_MIN: "1.5",', to: 'FLOW_LONG_PAUSE_MIN: "2",' },
   { name: "pause maximum 6 min", from: 'FLOW_LONG_PAUSE_MAX: "2.5",', to: 'FLOW_LONG_PAUSE_MAX: "6",' }
 ];
@@ -34,7 +36,7 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
-console.log("run_long_cloud.js: laptop engine on the VM (batches of 20, random 2-6 min pause with random-site browsing, same Flow session for every batch)");
+console.log("run_long_cloud.js: laptop engine on the VM (batches of 5, random 2-6 min pause with human-like browsing, same Flow session for every batch)");
 
 const m = new Module(FILE, module);
 m.filename = FILE;
