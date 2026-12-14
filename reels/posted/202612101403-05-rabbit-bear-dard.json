@@ -9,5 +9,13 @@
   "package_file": "05-rabbit-bear-dard.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:24:42Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "YouTube": "6b1fc0a282089bb2915a8ae9",
+    "Instagram": "6b1fc0a482089bb2915a8b05",
+    "Facebook": "6b1fc0a782089bb2915a8b07"
+  },
+  "posted_at": "2026-12-14T10:10:39Z",
+  "errors": [],
+  "warnings": []
 }
