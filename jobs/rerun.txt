@@ -4,5 +4,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-
 last requested: 2026-12-14 (fourth run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud). Settings: direct engine (no ZAPI extension in the browser), human typing of every prompt, batches of 5 images, 45-90 s between images, 2-6 min pauses with human-like browsing and typed searches
