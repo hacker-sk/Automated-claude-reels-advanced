@@ -9,7 +9,10 @@
 //     what appeared, now and then a bit back up, and sometimes PageDown / Space instead of the wheel;
 //   - it clicks only REAL things it has seen: a card title, a link with a readable text, a heading link, a "Show more" / "Next" style button or a tab.
 //     The mouse first travels there on a curved path, hovers for a moment, and only then clicks. On the new page it looks around for a few seconds and
-//     often goes back (browser Back) like a person who just wanted to peek.
+//     often goes back (browser Back) like a person who just wanted to peek;
+//   - it TYPES: on a page with a visible search box it clicks the box and types a harmless art / design search with the same human typing as the
+//     Flow prompts (human_type.js: speed that varies by word, pauses, hesitation inside words, now and then a corrected typo), then usually presses
+//     Enter, looks at the results and often goes back; sometimes it changes its mind and erases the text instead.
 // When the time is up the tab is closed and the Flow tab is brought back to the front. The Flow tab itself is never closed, reloaded or navigated away,
 // so the next batch / retry continues in the same project. Every wait still lasts its full time: whatever browsing does not use is slept.
 //
@@ -17,11 +20,12 @@
 //   node pause_browse.js <seconds>      attaches to the signed-in Chrome over CDP (port FLOW_LIVE_PORT, default 9333) - used for the pause between
 //                                       batches (run_long_laptop.js, run_shorts_laptop.js). Never fails: when Chrome cannot be reached it just waits.
 //   require("./pause_browse").waitBrowsing(context, flowPage, ms)
-//                                       inside the Flow batch process (run_flow_patched.js, patch 14) for the wait before a block retry.
+//                                       inside the Flow batch process (run_flow_patched.js, patch 14; run_flow_direct.js) for the waits.
 //                                       Only browses when FLOW_PAUSE_BROWSE=on, otherwise it is a plain wait.
 // Safety: only links / buttons of the SAME site are clicked, never anything that looks like login / sign-up / cart / share / download / a file / a video page,
-// never a form submit; pop-up tabs are closed, dialogs are dismissed, downloads are cancelled, and every video / audio element is muted and paused.
-// Switch off: FLOW_PAUSE_BROWSE=off (the laptop scripts set it to "on" unless it is already "off").
+// never a form submit (the only Enter is in a search box, with a search word from the list below); pop-up tabs are closed, dialogs are dismissed,
+// downloads are cancelled, and every video / audio element is muted and paused.
+// Switch off: FLOW_PAUSE_BROWSE=off (the laptop scripts set it to "on" unless it is already "off"). Only the typing: FLOW_PAUSE_TYPE=off.
 "use strict";
 const http = require("http");
 const { chromium } = require("playwright");
@@ -34,10 +38,19 @@ const TAIL_MS = 5000; // browsing stops this long before the end, to close the t
 
 let human = null;
 try { human = require("./human"); } catch (e) { human = null; } // curved mouse paths + remembered cursor position (FLOW_CURSOR_FILE)
+let htype = null;
+try { htype = require("./human_type"); } catch (e) { htype = null; } // human typing (search boxes)
 
 const FALLBACK_SITES = [
   "https://unsplash.com/", "https://www.pexels.com/", "https://pixabay.com/", "https://www.behance.net/", "https://dribbble.com/",
   "https://www.artstation.com/", "https://www.deviantart.com/", "https://en.wikipedia.org/wiki/Special:Random", "https://en.wikipedia.org/wiki/Main_Page"
+];
+
+// Harmless things a person might look up on an art / photo / design site.
+const SEARCH_WORDS = [
+  "watercolor landscape", "minimalist poster", "sunset photography", "vintage illustration", "color palette ideas", "pencil sketch",
+  "street photography", "nature wallpaper", "typography inspiration", "ancient architecture", "mountain lake", "abstract painting",
+  "old map design", "botanical drawing", "city skyline night", "hand lettering", "ocean waves", "forest morning light"
 ];
 
 function sitePool() {
@@ -100,6 +113,29 @@ function pickTargets() {
     out.push(Object.assign(pos, { label: label.slice(0, 40), kind: "button", prio: 2 }));
   }
   return out;
+}
+
+// Runs inside the page: a visible search box (not a login / sign-up form), or null.
+function pickSearchBox() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const sel = 'input[type="search"],input[name="q"],input[name="s"],input[name="search"],input[name="query"],input[name="keyword"],[role="searchbox"],input[placeholder*="search" i],input[aria-label*="search" i],input[placeholder*="find" i]';
+  const els = document.querySelectorAll(sel);
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i];
+    const t = String(el.getAttribute("type") || "text").toLowerCase();
+    if (el.tagName === "INPUT" && t !== "text" && t !== "search") continue;
+    if (el.disabled || el.readOnly) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 80 || r.height < 16 || r.top < 0 || r.bottom > vh - 10 || r.left < 0 || r.right > vw) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none") continue;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const top = document.elementFromPoint(cx, cy);
+    if (!top || !(top === el || el.contains(top))) continue;
+    if (el.form && el.form.querySelector('input[type="password"]')) continue;
+    return { x: cx, y: cy, w: r.width, h: r.height };
+  }
+  return null;
 }
 
 // Runs inside the page: the text blocks (headings, paragraphs, list items, captions) that are visible now, with their word counts.
@@ -208,6 +244,19 @@ async function shortScroll(page, until, stats) {
   stats.scrolls++;
 }
 
+// A few seconds on a page that just opened: read, scroll a little, read again, and usually leave it again with the browser's Back button.
+async function lookAround(page, until, stats, before) {
+  if (page.url() === before || Date.now() >= until) return;
+  const lookUntil = Math.min(until, Date.now() + rand(9000, 22000));
+  await readScreen(page, lookUntil, stats).catch(() => {});
+  if (Date.now() < lookUntil) await shortScroll(page, lookUntil, stats).catch(() => {});
+  if (Date.now() < lookUntil) await readScreen(page, lookUntil, stats).catch(() => {});
+  if (Math.random() < 0.6 && until - Date.now() > 6000) {
+    await page.goBack({ timeout: 8000, waitUntil: "domcontentloaded" }).catch(() => {});
+    await sleep(Math.min(rand(800, 1800), until - Date.now()));
+  }
+}
+
 // Clicks something REAL that was found on the screen (a card title, a heading link, a text link, a "Show more" style button): weighted towards
 // titles, the mouse travels there on a curved path, adjusts a little, hovers, then clicks. A new page is looked at for a few seconds and
 // usually left again with the browser's Back button. Returns true when something was clicked.
@@ -230,24 +279,49 @@ async function clickReal(page, until, stats) {
   stats.labels.push(c.kind + ": " + c.label);
   await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
   await sleep(Math.min(rand(1200, 2500), until - Date.now()));
-  if (page.url() !== before && Date.now() < until) {
-    // new page: look around for a few seconds
-    const lookUntil = Math.min(until, Date.now() + rand(9000, 22000));
-    await readScreen(page, lookUntil, stats).catch(() => {});
-    if (Date.now() < lookUntil) await shortScroll(page, lookUntil, stats).catch(() => {});
-    if (Date.now() < lookUntil) await readScreen(page, lookUntil, stats).catch(() => {});
-    if (Math.random() < 0.6 && until - Date.now() > 6000) {
-      await page.goBack({ timeout: 8000, waitUntil: "domcontentloaded" }).catch(() => {});
-      await sleep(Math.min(rand(800, 1800), until - Date.now()));
-    }
+  await lookAround(page, until, stats, before);
+  return true;
+}
+
+// TYPES a search: finds a visible search box, moves the mouse there on a curved path, clicks it and types a harmless art / design search with the
+// human typing of human_type.js. Then, usually, Enter and a look at the results (often Back afterwards); sometimes it erases the text instead.
+// Returns true when something was typed.
+async function searchSite(page, until, stats) {
+  if (!htype || (process.env.FLOW_PAUSE_TYPE || "").toLowerCase() === "off") return false;
+  let box = null;
+  try { box = await page.evaluate(pickSearchBox); } catch (e) { return false; }
+  if (!box) return false;
+  const query = SEARCH_WORDS[Math.floor(Math.random() * SEARCH_WORDS.length)];
+  const x = box.x + rand(-box.w * 0.2, box.w * 0.2);
+  const y = box.y + rand(-box.h * 0.15, box.h * 0.15);
+  await moveMouse(page, x + rand(-25, 25), y + rand(-10, 10));
+  await sleep(rand(150, 400));
+  await moveMouse(page, x, y);
+  await sleep(rand(300, 900));
+  await page.mouse.click(x, y, { delay: Math.round(rand(40, 120)) });
+  await sleep(rand(400, 1200));
+  await htype.typeText(page, query, { typos: Math.random() < 0.4, maxTypos: 1, verify: false, log: false });
+  stats.typed++;
+  stats.labels.push("search: " + query);
+  await sleep(Math.min(rand(500, 1600), Math.max(0, until - Date.now())));
+  if (Math.random() < 0.75 && until - Date.now() > 8000) {
+    const before = page.url();
+    await page.keyboard.press("Enter");
+    await page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
+    await sleep(Math.min(rand(1500, 3000), Math.max(0, until - Date.now())));
+    await lookAround(page, until, stats, before);
+  } else {
+    await page.keyboard.press("Control+A").catch(() => {}); // changed its mind
+    await page.keyboard.press("Backspace").catch(() => {});
   }
   return true;
 }
 
 // Stays on the current page until `until`: first looks at it (reads the screen), then mixes long scrolls, short scrolls / keys, reading, small mouse
-// drifts, pauses and - at most twice per page - a click on something real.
+// drifts, pauses and - at most twice per page - a click on something real, and - at most once per page - a typed search.
 async function dwell(page, until, stats) {
   let clicksHere = 0;
+  let searchesHere = 0;
   await sleep(Math.min(rand(1500, 3500), until - Date.now()));
   try { await readScreen(page, until, stats); } catch (e) {}
   while (Date.now() < until) {
@@ -260,8 +334,10 @@ async function dwell(page, until, stats) {
         const v = await viewport(page);
         await moveMouse(page, rand(v.w * 0.1, v.w * 0.9), rand(v.h * 0.15, v.h * 0.85));
         stats.moves++;
-      } else if (r < 0.84 && clicksHere < 2 && until - Date.now() > 12000) {
+      } else if (r < 0.80 && clicksHere < 2 && until - Date.now() > 12000) {
         if (await clickReal(page, until, stats)) clicksHere++;
+      } else if (r < 0.90 && searchesHere < 1 && until - Date.now() > 15000) {
+        if (await searchSite(page, until, stats)) searchesHere++;
       } else await sleep(Math.min(rand(1500, 5000), until - Date.now()));
     } catch (e) { await sleep(500); } // the page navigated or closed under us: carry on
     await sleep(Math.min(rand(500, 1800), until - Date.now()));
@@ -286,7 +362,7 @@ async function backToFlow(ctx, flowPage) {
 
 // Browses in a temporary tab for about `ms` milliseconds, then closes it and brings the Flow tab back. Never throws. Returns what it did.
 async function browseFor(ctx, ms, flowPage) {
-  const stats = { sites: 0, scrolls: 0, longScrolls: 0, reads: 0, clicks: 0, moves: 0, labels: [] };
+  const stats = { sites: 0, scrolls: 0, longScrolls: 0, reads: 0, clicks: 0, typed: 0, moves: 0, labels: [] };
   const end = Date.now() + ms;
   if (ms < 20000) return stats;
   let page = null;
@@ -322,9 +398,9 @@ async function browseFor(ctx, ms, flowPage) {
 
 function say(stats, started) {
   console.log("Pause browsing: " + stats.sites + " site(s), " + stats.reads + " text read(s), " + stats.longScrolls + " long scroll(s), " + stats.scrolls +
-    " short scroll(s)/key(s), " + stats.clicks + " click(s), " + stats.moves + " mouse move(s) in " + Math.round((Date.now() - started) / 1000) +
+    " short scroll(s)/key(s), " + stats.clicks + " click(s), " + stats.typed + " typed search(es), " + stats.moves + " mouse move(s) in " + Math.round((Date.now() - started) / 1000) +
     " s - back on the Flow tab (FLOW_PAUSE_BROWSE=off to switch off)");
-  if (stats.labels && stats.labels.length) console.log("Pause browsing clicked: " + stats.labels.slice(0, 8).join(" | "));
+  if (stats.labels && stats.labels.length) console.log("Pause browsing clicked / typed: " + stats.labels.slice(0, 8).join(" | "));
 }
 
 // For the Flow batch process: waits `ms` like flow.waitForTimeout would, browsing random sites in a temporary tab meanwhile when FLOW_PAUSE_BROWSE=on.

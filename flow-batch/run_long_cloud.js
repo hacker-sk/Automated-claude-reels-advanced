@@ -7,7 +7,9 @@
 //
 // IMAGE ENGINE (2026-12-14): image_engine.txt (one word) or the variable FLOW_ENGINE picks how the images are made on the VM:
 //   direct     every prompt is typed into Flow's own prompt box by run_flow_direct.js. The ZAPI extension is NOT in the browser at all:
-//              ensure_browser.js starts Chromium with --disable-extensions (it reads the same switch).
+//              ensure_browser.js starts Chromium with --disable-extensions (it reads the same switch). The prompt is TYPED key by key
+//              (human_type.js: varying speed, pauses, hesitation inside words, rare corrected typos; FLOW_TYPE_MODE=type is the default here,
+//              mixed / paste are still possible) and the wait for one image is 7 minutes (typing takes time), FLOW_PROMPT_WAIT_SECONDS.
 //   extension  (anything else / missing) the old way: run_flow_patched_long.js drives the ZAPI FLOW extension.
 //
 // Differences to the laptop (all fixed here, nothing in the workflow or the repository variables changes them):
@@ -17,8 +19,8 @@
 //     matter for this video, finishing all images does. (Extension engine: the browser stays on the Flow tab during these delays, because the
 //     extension works on the active tab. Direct engine: waits of a minute or more are spent browsing in a temporary tab.)
 //   - a random pause of 2 to 6 minutes between batches, not 1.5 to 2.5. The pause is spent browsing random sites like a person (pause_browse.js
-//     attaches to the live browser on port 9333: it reads the screen, scrolls long and short, hovers and clicks real titles / buttons, then
-//     closes its temporary tab and brings the Flow tab back);
+//     attaches to the live browser on port 9333: it reads the screen, scrolls long and short, hovers and clicks real titles / buttons, types a
+//     search into a site's search box with the same human typing, then closes its temporary tab and brings the Flow tab back);
 //   - the browser is Playwright's Chromium (with the ZAPI extension loaded from its folder only in the extension engine) (FLOW_BROWSER=chromium,
 //     set by the workflow), started by ensure_browser.js under xvfb, because the VM has no hand-installed Chrome.
 // Everything else is as on the laptop: ALL batches of a pass use the same Flow session and the same Flow tab (no reload between batches); Flow
@@ -37,7 +39,11 @@ const ENGINE = (() => {
   try { return fs.readFileSync(path.join(ROOT, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
 })();
 const DIRECT = ENGINE === "direct";
-if (DIRECT) process.env.FLOW_ENGINE = "direct";
+if (DIRECT) {
+  process.env.FLOW_ENGINE = "direct";
+  if (!process.env.FLOW_TYPE_MODE) process.env.FLOW_TYPE_MODE = "type";                 // type every prompt key by key (human_type.js)
+  if (!process.env.FLOW_PROMPT_WAIT_SECONDS) process.env.FLOW_PROMPT_WAIT_SECONDS = "420"; // the wait for one image also covers the typing time
+}
 
 const CHANGES = [
   { name: "batch size 5", from: 'LONG_CHUNK: "26",', to: 'LONG_CHUNK: "5",' },
@@ -46,8 +52,9 @@ const CHANGES = [
   { name: "delay minimum 45 s", from: 'FLOW_DELAY_MIN: "5",', to: 'FLOW_DELAY_MIN: "45",' },
   { name: "delay maximum 90 s", from: 'FLOW_DELAY_MAX: "15",', to: 'FLOW_DELAY_MAX: "90",' }
 ];
-// Direct engine: every batch runs run_flow_direct.js instead of the extension script (same -r preloads: signed-in browser, same Flow tab).
-if (DIRECT) CHANGES.push({ name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched_long.js"]', to: '"./flow_tab_keep.js", "run_flow_direct.js"]' });
+// Direct engine: every batch runs run_flow_direct.js instead of the extension script (same -r preloads: signed-in browser, same Flow tab),
+// plus human_type_preload.js, which makes its typing human (human_type.js).
+if (DIRECT) CHANGES.push({ name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched_long.js"]', to: '"./flow_tab_keep.js", "-r", "./human_type_preload.js", "run_flow_direct.js"]' });
 for (const c of CHANGES) {
   const n = src.split(c.from).length - 1;
   if (n !== 1) {
@@ -56,7 +63,7 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
-console.log("run_long_cloud.js: laptop engine on the VM (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, no ZAPI extension in the browser)" : "extension (ZAPI FLOW)"));
+console.log("run_long_cloud.js: laptop engine on the VM (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)"));
 
 const m = new Module(FILE, module);
 m.filename = FILE;
