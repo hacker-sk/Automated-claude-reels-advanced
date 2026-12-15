@@ -15,6 +15,17 @@
 //   1) Playwright's own element click  2) a DOM click  3) it opens an EXISTING project from the start page list.
 //   The start page banner is closed first, and the button is scrolled into view. Screenshots: debug/new-project-home.png,
 //   debug/new-project-created.png, debug/new-project-after-click.png.
+//
+// CHANGE (Dec 15, new Google account + redesigned Flow start page): the saved project belongs to the OLD account and does not open for a new
+// login, and the redesigned start page ("Hi ... What should we create?" with a prompt box and the tabs Quick flows / Projects / Academy) has
+// no "New project" button on it. createProject() now:
+//   1) looks for "New project" on the start page; when it is not there it opens the "Projects" tab and looks again,
+//   2) otherwise opens a project that already exists in the account (link or card),
+//   3) otherwise sends one short prompt from the start page's own prompt box - Flow opens a NEW project for it (FLOW_PROJECT_VIA_PROMPT=off
+//      switches this last way off; it makes one extra image in the new project),
+//   and always saves debug/new-project-home.png, debug/new-project-projects.png and debug/new-project-labels.txt (every visible button / link
+//   label) when it has to look further, so a changed page can be diagnosed from the debug files. The "is a project open" check no longer
+//   depends on the word "Library" alone (it also accepts "All media" or the prompt box of a project page).
 const fs = require("fs");
 const path = require("path");
 
@@ -60,7 +71,7 @@ function writeState(s) {
     fs.writeFileSync(STATE_FILE, JSON.stringify(s));
   } catch (e) { console.log("::warning::Project rotation: state not saved: " + String(e && e.message).slice(0, 100)); }
 }
-// The saved project did not open (deleted or unreachable): forget its link, keep the counters.
+// The saved project did not open (deleted, unreachable, or it belongs to another Google account): forget its link, keep the counters.
 function forgetSaved() {
   const s = readState();
   if (s && s.url) { s.url = null; writeState(s); }
@@ -95,6 +106,42 @@ function findNewProject(page) {
     }
     return best;
   });
+}
+
+// The "Projects" tab of the redesigned start page (Quick flows / Projects / Academy): the smallest visible tab, button or link that says
+// just "Projects" (its icon name may come first, e.g. "grid_view Projects"). Returns { x, y, w, h, text } or null.
+function findProjectsTab(page) {
+  return page.evaluate(() => {
+    let best = null;
+    for (const el of document.querySelectorAll('button,[role="button"],[role="tab"],a,[tabindex]')) {
+      const b = el.getBoundingClientRect();
+      if (!b.width || !b.height || b.bottom < 0 || b.top > window.innerHeight) continue;
+      const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const a = (el.getAttribute("aria-label") || "").trim();
+      if (!((t.length < 30 && /^([a-z_]+ )?projects$/i.test(t)) || /^projects$/i.test(a))) continue;
+      const area = b.width * b.height;
+      if (!best || area < best.area) best = { x: b.x + b.width / 2, y: b.y + b.height / 2, w: b.width, h: b.height, area, text: (t || a).slice(0, 30) };
+    }
+    return best;
+  });
+}
+
+// Writes the label of every visible button / link / tab into debug/new-project-labels.txt (for diagnosing a changed start page).
+async function dumpLabels(page) {
+  try {
+    const list = await page.evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('button,[role="button"],[role="tab"],[role="link"],a,[tabindex]')) {
+        const b = el.getBoundingClientRect();
+        if (!b.width || !b.height || b.bottom < 0 || b.top > window.innerHeight) continue;
+        const t = ((el.getAttribute("aria-label") || "") + " | " + (el.textContent || "")).replace(/\s+/g, " ").trim();
+        out.push(el.tagName.toLowerCase() + " " + Math.round(b.x) + "," + Math.round(b.y) + " " + b.width.toFixed(0) + "x" + b.height.toFixed(0) + " " + t.slice(0, 70));
+      }
+      return out.slice(0, 120);
+    });
+    fs.mkdirSync(DEBUG_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DEBUG_DIR, "new-project-labels.txt"), String(page.url()) + "\n" + list.join("\n") + "\n");
+  } catch (e) {}
 }
 
 // Flow's FIRST-VISIT pop-ups and ANY other pop-up that lands on top of the page (consent steps, terms, surveys ...).
@@ -312,6 +359,42 @@ async function openExistingProject(page, h, oldId) {
   return null;
 }
 
+// Last way on the redesigned start page, which has no "New project" button: its own prompt box ("Create an ad, short film, moodboard").
+// One short, harmless prompt is typed (human typing) and sent; Flow opens a NEW project for it (and makes one extra image in it).
+// FLOW_PROJECT_VIA_PROMPT=off switches this off. Returns the new project id or null.
+async function createViaPrompt(page, h, oldId) {
+  if ((process.env.FLOW_PROJECT_VIA_PROMPT || "").toLowerCase() === "off") return null;
+  try {
+    const makers = [
+      () => page.getByPlaceholder(/create an ad|what should we create|what do you want to create/i),
+      () => page.getByRole("textbox"),
+      () => page.locator('[contenteditable="true"]'),
+      () => page.locator("textarea")
+    ];
+    let box = null;
+    for (const mk of makers) {
+      try { const l = mk().locator("visible=true").first(); await l.waitFor({ state: "visible", timeout: 2500 }); box = l; break; } catch (e) {}
+    }
+    if (!box) { console.log("Project rotation: the start page has no prompt box to open a project with"); return null; }
+    console.log("::warning::Project rotation: no 'New project' button and no existing project - opening a new project by sending one short prompt from the start page (FLOW_PROJECT_VIA_PROMPT=off to switch off)");
+    const b = await box.boundingBox().catch(() => null);
+    if (b) { await h.moveTo(page, b.x + b.width * 0.3 + h.rand(-6, 6), b.y + b.height / 2 + h.rand(-3, 3)); await h.pause(120, 400); }
+    await box.click({ timeout: 8000 });
+    await h.pause(400, 1100);
+    const words = ["a simple pencil sketch of a tree", "a quiet village street in watercolor", "a small boat on a calm lake, storybook style"];
+    await h.type(page, words[Math.floor(Math.random() * words.length)]);
+    await h.pause(700, 1600);
+    const send = page.locator('button:has-text("arrow_forward")').locator("visible=true").last();
+    let clicked = false;
+    try { if (await send.count() && await send.isEnabled()) { await send.click({ timeout: 5000 }); clicked = true; } } catch (e) {}
+    if (!clicked) await page.keyboard.press("Enter");
+    return await waitForProjectId(page, oldId, 45);
+  } catch (e) {
+    console.log("::warning::Project rotation: opening a project from the start page prompt failed: " + String(e && e.message).slice(0, 120));
+    return null;
+  }
+}
+
 // Creates the project. Returns { ok, url }. On any failure the browser goes back to backUrl and { ok: false } is returned.
 async function createProject(page, h, backUrl) {
   const oldId = pid(page.url());
@@ -325,43 +408,69 @@ async function createProject(page, h, backUrl) {
     await closeBanner(page, h);
     await h.wander(page);
     let btn = null;
+    let tabTried = false;
     for (let i = 0; i < 12 && !btn; i++) {
       btn = await findNewProject(page).catch(() => null);
       if (!btn) {
         if (i === 4 || i === 8) await dismissWelcome(page, h); // a pop-up that appeared late
+        if (i >= 2 && !tabTried) {
+          // redesigned start page: "New project" is not on it, it is behind the "Projects" tab (Quick flows / Projects / Academy)
+          tabTried = true;
+          await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
+          const tab = await findProjectsTab(page).catch(() => null);
+          if (tab) {
+            console.log("Project rotation: no 'New project' on the start page - opening the '" + tab.text + "' tab");
+            await h.moveTo(page, tab.x + h.rand(-3, 3), tab.y + h.rand(-2, 2), { size: Math.min(tab.w, tab.h) });
+            await h.pause(80, 250);
+            await page.mouse.down();
+            await h.pause(40, 110);
+            await page.mouse.up();
+            await h.pause(1800, 3200);
+            await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-projects.png") }).catch(() => {});
+          }
+        }
         await h.pause(900, 1500);
       }
     }
-    await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
-    if (!btn) throw new Error("no 'New project' button found on " + String(page.url()).slice(0, 80));
-    console.log("Project rotation: clicking '" + btn.text + "' at " + Math.round(btn.x) + "," + Math.round(btn.y) + " (button " + Math.round(btn.w) + "x" + Math.round(btn.h) + ")");
-    await h.pause(500, 1400);
-    await h.moveTo(page, btn.x + h.rand(-3, 3), btn.y + h.rand(-2, 2), { size: Math.min(btn.w, btn.h) });
-    await h.pause(80, 250);
-    await page.mouse.down();
-    await h.pause(40, 110);
-    await page.mouse.up();
+    if (!btn) await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-projects.png") }).catch(() => {});
+    else await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
     let id = null;
-    for (let i = 0; i < 14 && !id; i++) {
-      await h.pause(800, 1200);
-      const cur = pid(page.url());
-      if (cur && cur !== oldId) { id = cur; break; }
-      if (i === 3) await dismissWelcome(page, h); // a pop-up that appeared only after the click
-      if (i === 6) {
-        // some versions ask for a confirmation first
-        const ok = page.locator('[role="dialog"]').locator("visible=true").getByRole("button", { name: /create|continue|start|confirm|done|ok/i }).first();
-        if (await ok.count().catch(() => 0)) await ok.click().catch(() => {});
+    if (!btn) {
+      await dumpLabels(page);
+      console.log("::warning::Project rotation: no 'New project' button on the start page or the Projects tab (see debug/new-project-labels.txt) - trying the other ways");
+      id = await openExistingProject(page, h, oldId);                 // a project that already exists in this account
+      if (!id) id = await createViaPrompt(page, h, oldId);            // a new project from the start page's own prompt box
+      if (!id) throw new Error("no 'New project' button found on " + String(page.url()).slice(0, 80) + " and no other way opened a project");
+    } else {
+      console.log("Project rotation: clicking '" + btn.text + "' at " + Math.round(btn.x) + "," + Math.round(btn.y) + " (button " + Math.round(btn.w) + "x" + Math.round(btn.h) + ")");
+      await h.pause(500, 1400);
+      await h.moveTo(page, btn.x + h.rand(-3, 3), btn.y + h.rand(-2, 2), { size: Math.min(btn.w, btn.h) });
+      await h.pause(80, 250);
+      await page.mouse.down();
+      await h.pause(40, 110);
+      await page.mouse.up();
+      for (let i = 0; i < 14 && !id; i++) {
+        await h.pause(800, 1200);
+        const cur = pid(page.url());
+        if (cur && cur !== oldId) { id = cur; break; }
+        if (i === 3) await dismissWelcome(page, h); // a pop-up that appeared only after the click
+        if (i === 6) {
+          // some versions ask for a confirmation first
+          const ok = page.locator('[role="dialog"]').locator("visible=true").getByRole("button", { name: /create|continue|start|confirm|done|ok/i }).first();
+          if (await ok.count().catch(() => 0)) await ok.click().catch(() => {});
+        }
       }
+      await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-after-click.png") }).catch(() => {});
+      if (!id) id = await otherClicks(page, oldId);
+      if (!id) id = await openExistingProject(page, h, oldId);
+      if (!id) id = await createViaPrompt(page, h, oldId);
+      if (!id) throw new Error("the new project address did not appear after the click");
     }
-    await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-after-click.png") }).catch(() => {});
-    if (!id) id = await otherClicks(page, oldId);
-    if (!id) id = await openExistingProject(page, h, oldId);
-    if (!id) throw new Error("the new project address did not appear after the click");
     await h.pause(5000, 8000);
     await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-created.png") }).catch(() => {});
     return { ok: true, url: projectUrl(page.url()) };
   } catch (e) {
-    console.log("::warning::Project rotation: new project not created (" + String(e && e.message).slice(0, 140) + ") - staying in the current project, trying again next run");
+    console.log("::warning::Project rotation: new project not created (" + String(e && e.message).slice(0, 160) + ") - staying in the current project, trying again next run");
     try {
       await fr.goto(backUrl, { waitUntil: "domcontentloaded" });
       await h.pause(7000, 11000);
@@ -370,11 +479,42 @@ async function createProject(page, h, backUrl) {
   }
 }
 
+// Is a working Flow project open? The sidebar word "Library" (or "All media"), or - on a /project/ address - the project's prompt box
+// ("What do you want to create?"). Waits up to ms.
 async function sidebarVisible(page, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      const ok = await page.evaluate(() => {
+        const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        for (const e of document.querySelectorAll("*")) {
+          if (e.children.length) continue;
+          const t = (e.textContent || "").trim();
+          if ((t === "Library" || t === "All media") && vis(e)) return true;
+        }
+        if (/\/project\//.test(location.pathname)) {
+          for (const e of document.querySelectorAll('[role="textbox"],textarea,[contenteditable="true"]')) {
+            const s = (e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-placeholder") || "");
+            if (/what do you want to create/i.test(s) && vis(e)) return true;
+          }
+        }
+        return false;
+      });
+      if (ok) return true;
+    } catch (e) {}
+    if (Date.now() >= end) return false;
+    await page.waitForTimeout(700).catch(() => {});
+  }
+}
+
+// After a failed attempt: tell clearly when the login is fine but no project could be opened or created (so it is not read as a login problem).
+async function explainNoProject(page) {
   try {
-    await page.getByText("Library", { exact: true }).locator("visible=true").first().waitFor({ state: "visible", timeout: ms });
-    return true;
-  } catch (e) { return false; }
+    const t = await page.locator("body").innerText({ timeout: 4000 }).catch(() => "");
+    if (/what should we create|quick flows|projects/i.test(t) && !/sign in/i.test(t.slice(0, 200))) {
+      console.log("::error::Flow shows the signed-in start page, so the LOGIN IS FINE - but no project could be opened or created on it (see debug/new-project-home.png, new-project-projects.png, new-project-labels.txt)");
+    }
+  } catch (e) {}
 }
 
 // No working project is open (no sidebar): try the saved project and, when it does not open (or there is none), create a NEW project
@@ -401,13 +541,14 @@ async function recover(page, h) {
       console.log("Project rotation: using the " + t.label + " " + String(pid(t.url)).slice(0, 8));
       return true;
     }
-    console.log("::warning::Project rotation: the " + t.label + " did not open");
+    console.log("::warning::Project rotation: the " + t.label + " did not open (deleted, or it belongs to another Google account than the one now signed in)");
+    try { fs.mkdirSync(DEBUG_DIR, { recursive: true }); await page.screenshot({ path: path.join(DEBUG_DIR, "saved-project-failed.png") }).catch(() => {}); } catch (e) {}
     if (t.saved) forgetSaved();
     here = pid(page.url());
   }
   console.log("Project rotation: no working project - creating a new one");
   const res = await createProject(page, h, homeUrl());
-  if (!res.ok) return false;
+  if (!res.ok) { await explainNoProject(page); return false; }
   writeState({ base: homeUrl(), url: res.url, runs: 1, limit: pickLimit(), lastRun: String(process.env.GITHUB_RUN_ID || "local") });
   console.log("Project rotation: new project " + String(pid(res.url)).slice(0, 8) + " saved (no project was available)");
   return true;
