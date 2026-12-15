@@ -5,7 +5,7 @@
 //
 // What it gives the Shorts job "Flow Cloud" (job flow in .github/workflows/shorts.yml, package image_mode "flow_cloud"):
 //   - no ZAPI extension: every prompt is typed into Flow's own prompt box by run_flow_direct.js (human typing, FLOW_TYPE_MODE=type), one image
-//     per prompt, the wait for one image is 7 minutes (FLOW_PROMPT_WAIT_SECONDS=420) because typing takes time;
+//     per prompt, the wait for one image is 7 minutes (FLOW_PROMPT_WAIT_SECONDS=420) counted from the moment the prompt is SENT (direct_wait_fix.js);
 //   - the project step of the redesigned Flow (project_rotation.js: Projects tab / New project, fresh Library per run), the Flow agent side
 //     panel is closed so the normal prompt box and the settings chip are on the page (flow_helpers.js), the SAME Flow tab for every batch
 //     (flow_tab_keep.js), no reload between batches;
@@ -17,6 +17,13 @@
 // variables; this file only supplies the defaults when the workflow passes nothing:
 //   SHORTS_CHUNK 5 | SHORTS_PAUSE_MIN 2 | SHORTS_PAUSE_MAX 6 | FLOW_DELAY_MIN 45 | FLOW_DELAY_MAX 90 | FLOW_TYPE_MODE type |
 //   SHORTS_BATCH_LIMIT_MIN 60 (one batch, room for the block retries) | SHORTS_BUDGET_MIN 205 (whole step).
+// ERROR GUARDS (2026-12-15 review):
+//   1. a model or aspect that Flow Direct does not accept would stop EVERY batch at once, so Flow would make nothing: such a value is reported and
+//      the default is used instead;
+//   2. typing is slow (about 0.16 s per character): the batch time limit is raised to what the longest batch needs, worked out from the real
+//      prompts, and a line in the log says how long the whole run is expected to take against the time budget;
+//   3. the time limit of a batch never goes past the time that is left of the step budget (the step would be killed and the batch pictures lost);
+//   4. direct_wait_fix.js (preload): the wait for an image starts when the prompt is sent, not when typing starts.
 // Started like the long job does: inside one xvfb display, after ensure_browser.js (the signed-in Playwright Chromium on port 9333, no extension):
 //   xvfb-run -a bash -c "node ensure_browser.js && node run_shorts_cloud.js"
 const fs = require("fs");
@@ -30,7 +37,7 @@ let src = fs.readFileSync(FILE, "utf8").replace(/\r\n/g, "\n").replace(/^#!.*\n/
 const dflt = (k, v) => { if (!String(process.env[k] || "").trim()) process.env[k] = String(v); };
 process.env.FLOW_ENGINE = "direct";
 dflt("FLOW_TYPE_MODE", "type");               // type every prompt key by key (human_type.js)
-dflt("FLOW_PROMPT_WAIT_SECONDS", "420");      // the wait for one image also covers the typing time
+dflt("FLOW_PROMPT_WAIT_SECONDS", "420");      // the wait for one image (counted from the send, see direct_wait_fix.js)
 dflt("FLOW_DELAY_MIN", "45");
 dflt("FLOW_DELAY_MAX", "90");
 dflt("SHORTS_CHUNK", "5");
@@ -39,14 +46,70 @@ dflt("SHORTS_PAUSE_MAX", "6");
 dflt("SHORTS_BATCH_LIMIT_MIN", "60");
 dflt("SHORTS_BUDGET_MIN", "205");
 
+// ---- guard 1: model and aspect of the package ----
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "config.json"), "utf8"));
+  const model = String(process.env.FLOW_MODEL || "").trim();
+  if (model) {
+    const chk = require("./flow_utils").validateModel(model, cfg.allowedModels);
+    if (!chk.ok) {
+      console.log("::warning::run_shorts_cloud.js: the Flow model '" + model + "' is not accepted (" + chk.reason + "), using Nano Banana 2.1 instead. Allowed models are listed in flow-batch/config.json (allowedModels).");
+      process.env.FLOW_MODEL = "Nano Banana 2.1";
+    }
+  }
+  const aspect = String(process.env.FLOW_ASPECT || "").trim();
+  if (aspect && !require("./flow_helpers").resolveAspect(aspect)) {
+    console.log("::warning::run_shorts_cloud.js: the Flow aspect '" + aspect + "' is not understood (use 3:4, 4:3, 9:16, 16:9, 1:1, portrait, landscape or square), using 3:4 instead.");
+    process.env.FLOW_ASPECT = "3:4";
+  }
+} catch (e) {
+  console.log("::warning::run_shorts_cloud.js: the model and aspect check was skipped (" + String(e && e.message).slice(0, 100) + ")");
+}
+
+// ---- guard 2: how long will this run take? ----
+try {
+  const pf = path.join(ROOT, process.env.PROMPTS_FILE || "prompts/shorts_flow.json");
+  const list = JSON.parse(fs.readFileSync(pf, "utf8")).map((p) => String(typeof p === "string" ? p : ((p && p.prompt) || "")));
+  const mode = String(process.env.FLOW_TYPE_MODE || "type").toLowerCase();
+  const typeSec = (t) => (mode === "paste" ? 0 : ((mode === "type" || t.length < 60) ? t.length : 45) * 0.16);
+  const chunk = Math.max(1, Math.min(10, Math.round(parseFloat(process.env.SHORTS_CHUNK) || 5)));
+  const delayAvg = ((parseFloat(process.env.FLOW_DELAY_MIN) || 45) + (parseFloat(process.env.FLOW_DELAY_MAX) || 90)) / 2;
+  const pauseAvg = ((parseFloat(process.env.SHORTS_PAUSE_MIN) || 2) + (parseFloat(process.env.SHORTS_PAUSE_MAX) || 6)) / 2;
+  const IMAGE_S = 150; // one image takes about 2.5 minutes to appear
+  let worst = 0, total = 0, batches = 0, typing = 0;
+  for (let s = 0; s < list.length; s += chunk) {
+    const part = list.slice(s, s + chunk);
+    const ty = part.reduce((a, t) => a + typeSec(t), 0);
+    const min = (ty + part.length * (IMAGE_S + delayAvg)) / 60;
+    worst = Math.max(worst, min);
+    total += min;
+    typing += ty / 60;
+    batches++;
+  }
+  total += Math.max(0, batches - 1) * pauseAvg;
+  const need = Math.min(150, Math.ceil(worst + 25)); // 25 minutes of room for the "unusual activity" retries
+  const have = parseFloat(process.env.SHORTS_BATCH_LIMIT_MIN) || 60;
+  if (need > have) {
+    process.env.SHORTS_BATCH_LIMIT_MIN = String(need);
+    console.log("run_shorts_cloud.js: the longest batch needs about " + Math.round(worst) + " min (typing is slow), so the batch time limit is raised from " + have + " to " + need + " min");
+  }
+  const budget = parseFloat(process.env.SHORTS_BUDGET_MIN) || 205;
+  console.log("run_shorts_cloud.js: " + list.length + " prompts in " + batches + " batches, about " + Math.round(total) + " min expected (" + Math.round(typing) + " min of it typing) against a budget of " + budget + " min" +
+    (total > budget ? ". The last scenes will probably not be reached and the other image providers make them (type_mode \"mixed\" in the package key flow_cloud is about three times faster)" : ""));
+} catch (e) {
+  console.log("::warning::run_shorts_cloud.js: the time estimate was skipped (" + String(e && e.message).slice(0, 100) + ")");
+}
+
 const CHANGES = [
-  // every batch runs the direct script instead of the extension script (same -r preloads: signed-in browser, same Flow tab), plus the human typing layer
-  { name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched.js"]', to: '"./flow_tab_keep.js", "-r", "./human_type_preload.js", "run_flow_direct.js"]' },
+  // every batch runs the direct script instead of the extension script (same -r preloads: signed-in browser, same Flow tab), plus the human typing layer and the wait fix
+  { name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched.js"]', to: '"./flow_tab_keep.js", "-r", "./human_type_preload.js", "-r", "./direct_wait_fix.js", "run_flow_direct.js"]' },
   // the Shorts runner caps the pause between batches at 5 minutes; the long video engine pauses up to 6
   { name: "pause minimum cap", from: "const PAUSE_MIN = Math.min(5, Math.max(0, num(process.env.SHORTS_PAUSE_MIN, 1.5)));", to: "const PAUSE_MIN = Math.min(10, Math.max(0, num(process.env.SHORTS_PAUSE_MIN, 2)));" },
   { name: "pause maximum cap", from: "const PAUSE_MAX = Math.min(5, Math.max(PAUSE_MIN, num(process.env.SHORTS_PAUSE_MAX, 3)));", to: "const PAUSE_MAX = Math.min(10, Math.max(PAUSE_MIN, num(process.env.SHORTS_PAUSE_MAX, 6)));" },
   // the direct script has its own time budget per batch (FLOW_MAX_WAIT_MIN, default 90): give it the batch limit of the runner
-  { name: "batch time budget", from: "FLOW_STEP_LIMIT_MIN: String(limit),", to: "FLOW_STEP_LIMIT_MIN: String(limit),\n      FLOW_MAX_WAIT_MIN: String(limit)," }
+  { name: "batch time budget", from: "FLOW_STEP_LIMIT_MIN: String(limit),", to: "FLOW_STEP_LIMIT_MIN: String(limit),\n      FLOW_MAX_WAIT_MIN: String(limit)," },
+  // guard 3: a batch never gets more time than the step budget has left (minus 8 minutes: the runner stops a batch 6 minutes after its limit)
+  { name: "batch limit fits the time left", from: "const limit = ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN;", to: "const limit = Math.max(8, Math.min(ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 8));" }
 ];
 for (const c of CHANGES) {
   const n = src.split(c.from).length - 1;
