@@ -17,6 +17,10 @@
 //   2. The address of the Flow project is saved on every navigation (long_debug/flow_tab.json). If the tab really is gone (closed, crashed,
 //      discarded by the browser), the batch opens ONE new tab straight on that saved project: no start page, no project rotation, no new
 //      Library - instead of the full first-load routine. Only when nothing usable was saved is Flow loaded the normal way.
+//   3. (log of 2026-12-14: the tab was lost after every batch that loaded Flow the full way, never after a reused one) Only the FIRST page of
+//      the process was protected and tracked. When the first load (project rotation / fresh Library) ends up in another page, that page was
+//      closed at the end of the batch and its address was never saved. Now EVERY page that reaches a Flow project address is protected
+//      (its close() does nothing) and tracked, whichever page it is.
 const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright");
@@ -86,6 +90,7 @@ if (process.env.FLOW_KEEP_FLOW_TAB === "1" && String(process.env.FLOW_LAUNCH || 
     for (;;) {
       pages = ctx.pages().filter((x) => !x.isClosed());
       const c = pages.filter((x) => FLOW_TAB.test(x.url()));
+      if (c.length > 1) { const sv = loadState(); const m = sv ? c.filter((x) => projectBase(x.url()) === sv) : []; if (m.length) return m[m.length - 1]; }
       if (c.length) return c[c.length - 1];
       if (!logged) { logged = true; console.log("Flow tab keeper: no Flow project tab in the list yet, open tabs: " + (pages.map((x) => short(x.url())).join(" | ") || "(none)") + " - looking for up to 15 s"); }
       if (Date.now() > end) break;
@@ -98,6 +103,16 @@ if (process.env.FLOW_KEEP_FLOW_TAB === "1" && String(process.env.FLOW_LAUNCH || 
   const prev = chromium.launchPersistentContext.bind(chromium);
   chromium.launchPersistentContext = async (...args) => {
     const ctx = await prev(...args);
+    // every page that reaches a Flow project address is kept open and its address saved, whichever page it is
+    const watch = (p) => {
+      if (p.__keepWatch) return;
+      p.__keepWatch = true;
+      const check = () => { try { if (FLOW_TAB.test(p.url())) { protect(p); track(p); } } catch (e) {} };
+      p.on("framenavigated", (f) => { try { if (f === p.mainFrame()) check(); } catch (e) {} });
+      check();
+    };
+    ctx.pages().forEach(watch);
+    ctx.on("page", watch);
     let first = true;
     const inner = ctx.newPage.bind(ctx);
     // run_flow.js / run_flow_direct.js open the Flow tab with the FIRST context.newPage() call.
