@@ -32,6 +32,25 @@ name: Hindi Shorts
 #   Flow Cloud:  job flow;        login workflow 'Flow Cloud Login Refresh'; the session is saved in the cache flow-cloud-session-*
 #                (history in flow-cloud-history-*). The old cache names flow-session- / flow-history- are only read as a one-time fallback.
 #
+# FLOW CLOUD ENGINE (2026-12-15): the Flow Cloud job makes the pictures the way the long landscape video does (flow-batch/run_shorts_cloud.js):
+#   the DIRECT engine, no ZAPI extension. One signed-in Playwright Chromium (ensure_browser.js, port 9333) under xvfb, every prompt typed key
+#   by key into Flow's own prompt box, the project step and the agent-panel handling of the redesigned Flow, ONE Flow tab for every batch,
+#   batches of 5 pictures, 45-90 s between two pictures, a random 2-6 minute pause between batches (spent browsing random sites), "unusual
+#   activity" retries inside the session. Every finished batch is kept; the pictures go to the "flow-images" artifact and the make job makes
+#   whatever Flow did not make with the other providers. The old extension path is still there: package flow_cloud.engine "extension".
+#   PACKAGE KEY flow_cloud (all fields optional; jobs/package.json, or the pasted package of a manual run):
+#     "flow_cloud": { "engine": "direct" | "extension", "model": "Nano Banana 2.1", "aspect": "3:4", "batch": 5,
+#                     "pause_min": 2, "pause_max": 6, "delay_min": 45, "delay_max": 90, "type_mode": "type" | "mixed" | "paste" }
+#     engine    direct (default) or extension (the old ZAPI extension way, run_shorts_flow.js)
+#     model     Flow model name as shown in Flow (default: the variable FLOW_MODEL, else Nano Banana 2.1)
+#     aspect    3:4 (default: the variable FLOW_ASPECT, else 3:4), also 9:16, 16:9, 1:1, 4:3, portrait, landscape, square
+#     batch     pictures per batch, 1 to 10 (default 5)
+#     pause_min, pause_max   minutes between batches (default 2 and 6)
+#     delay_min, delay_max   seconds between two pictures of a batch (default 45 and 90)
+#     type_mode type = every key typed (default), mixed = first characters typed, the rest pasted, paste = all pasted
+#   Repository variables with the old names (FLOW_MODEL, FLOW_ASPECT, SHORTS_CHUNK, SHORTS_PAUSE_MIN / MAX, SHORTS_BATCH_LIMIT_MIN,
+#   SHORTS_BUDGET_MIN, SHORTS_NET_WAIT_MIN) are the fallback when the package does not set a field.
+#
 # FLOW JOB FOR SHORTS (flow-batch/run_shorts_laptop.js): small batches of SHORTS_CHUNK = 5 pictures (a short has 10 to 30; the landscape runs
 #   have hundreds), a pause of SHORTS_PAUSE_MIN to SHORTS_PAUSE_MAX = 1.5 to 3 minutes between batches, one browser and one Flow tab for the whole
 #   run, every finished batch uploaded to Drive at once. BLOCK RETRIES ("unusual activity") are as before (5 retries, 5-10 minute waits per
@@ -412,13 +431,18 @@ jobs:
   # ---------------------------------------------------------------------------------------------------------------------------------
   # FLOW CLOUD: Google Flow in Playwright Chromium on a GITHUB VM (ubuntu). Runs only when the package says image_mode "flow_cloud".
   # Login: the 'Flow Cloud Login Refresh' workflow. Session cache: flow-cloud-session-*, history cache: flow-cloud-history-*.
+  # Engine (2026-12-15): DIRECT by default (flow-batch/run_shorts_cloud.js, the same engine and settings as the long landscape video:
+  # typed prompts, no ZAPI extension, one Flow tab, batches of 5 with pauses). The package key flow_cloud sets model, aspect, batch size,
+  # pauses, delays and the engine (see the header of this file). engine "extension" keeps the old ZAPI extension way.
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     name: Flow Cloud (GitHub VM)
     needs: prepare
     if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow_cloud'
     runs-on: ubuntu-24.04
-    timeout-minutes: 125
+    timeout-minutes: 240
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
     steps:
       - uses: actions/checkout@v4
 
@@ -428,11 +452,69 @@ jobs:
           name: flow-prep
           path: flow-batch/prompts
 
+      # The Flow settings of the package (key flow_cloud, every field optional). A field that is not set stays empty here and the default of
+      # the next step (repository variable, else the built-in value) is used. Bad values are reported and ignored. Never fails the job.
+      - name: Flow settings from the package (key flow_cloud)
+        id: fs
+        continue-on-error: true
+        env:
+          PACKAGE_INPUT: ${{ inputs.package }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
+            cp jobs/package.json /tmp/pkg_flow.json
+          else
+            printf '%s' "$PACKAGE_INPUT" > /tmp/pkg_flow.json
+          fi
+          python3 - <<'PY'
+          import json, os
+          out = {'engine': '', 'model': '', 'aspect': '', 'chunk': '', 'pause_min': '', 'pause_max': '', 'delay_min': '', 'delay_max': '', 'type_mode': ''}
+          fc = {}
+          try:
+              d = json.load(open('/tmp/pkg_flow.json', encoding='utf-8'))
+              if isinstance(d, dict) and isinstance(d.get('flow_cloud'), dict):
+                  fc = d['flow_cloud']
+          except Exception:
+              pass
+          def num(key, lo, hi, as_int=False):
+              v = fc.get(key)
+              if v is None or v == '':
+                  return ''
+              try:
+                  x = float(v)
+              except Exception:
+                  print('::warning::flow_cloud.' + key + ' "' + str(v) + '" is not a number, ignored')
+                  return ''
+              x = min(hi, max(lo, x))
+              return str(int(round(x))) if as_int else ('%g' % x)
+          eng = str(fc.get('engine') or '').strip().lower()
+          if eng in ('direct', 'extension'):
+              out['engine'] = eng
+          elif eng:
+              print('::warning::flow_cloud.engine "' + eng + '" is not understood (direct or extension), using direct')
+          out['model'] = str(fc.get('model') or '').strip()
+          out['aspect'] = str(fc.get('aspect') or '').strip()
+          out['chunk'] = num('batch', 1, 10, True)
+          out['pause_min'] = num('pause_min', 0, 10)
+          out['pause_max'] = num('pause_max', 0, 10)
+          out['delay_min'] = num('delay_min', 0, 300)
+          out['delay_max'] = num('delay_max', 0, 300)
+          tm = str(fc.get('type_mode') or '').strip().lower()
+          if tm in ('type', 'mixed', 'paste'):
+              out['type_mode'] = tm
+          elif tm:
+              print('::warning::flow_cloud.type_mode "' + tm + '" is not understood (type, mixed or paste), using type')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              for k, v in out.items():
+                  f.write(k + '=' + v.replace('\n', ' ') + '\n')
+          print('Flow Cloud settings from the package:', {k: v for k, v in out.items() if v} or '(none, defaults)')
+          PY
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Download ZAPI Flow extension
+        if: steps.fs.outputs.engine == 'extension'
         run: |
           EXT_ID=debadkiomlbdambamdpdlgdkgnedcjil
           DEST=flow-batch/extension/zapi-flow
@@ -447,9 +529,11 @@ jobs:
       - name: Install Flow dependencies
         working-directory: flow-batch
         run: |
-          npm install
+          npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
           sudo apt-get install -y xvfb
+          # ubuntu 24.04 blocks the browser sandbox for normal users; ensure_browser.js starts the browser itself, so allow it here.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Restore saved Flow Cloud session
         uses: actions/cache/restore@v4
@@ -483,15 +567,57 @@ jobs:
             flow-cloud-history-
             flow-history-
 
-      - name: Run Flow Cloud batch (the scenes, fresh session after every block)
+      - name: Make sure the browser profile folder exists
+        run: mkdir -p flow-batch/profile/Default flow-batch/home
+
+      # DIRECT engine (default): the same engine and settings as the long landscape video. The browser lives and dies with this display:
+      # ensure_browser.js and the run must be in the SAME xvfb-run.
+      - name: Run Flow Cloud, direct engine (typed prompts, batches, pauses, one Flow tab)
+        if: steps.fs.outputs.engine != 'extension'
+        continue-on-error: true
+        timeout-minutes: 215
+        working-directory: flow-batch
+        env:
+          FLOW_ENGINE: direct
+          FLOW_BROWSER: chromium
+          FLOW_WINDOW: visible
+          FLOW_URL: https://flow.google.com/
+          PROMPTS_FILE: prompts/shorts_flow.json
+          FLOW_ASPECT: ${{ steps.fs.outputs.aspect || vars.FLOW_ASPECT || '3:4' }}
+          FLOW_COUNT: "1"
+          FLOW_MODEL: ${{ steps.fs.outputs.model || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_TYPE_MODE: ${{ steps.fs.outputs.type_mode || 'type' }}
+          FLOW_DELAY_MIN: ${{ steps.fs.outputs.delay_min || '45' }}
+          FLOW_DELAY_MAX: ${{ steps.fs.outputs.delay_max || '90' }}
+          SHORTS_CHUNK: ${{ steps.fs.outputs.chunk || vars.SHORTS_CHUNK || '5' }}
+          SHORTS_PAUSE_MIN: ${{ steps.fs.outputs.pause_min || vars.SHORTS_PAUSE_MIN || '2' }}
+          SHORTS_PAUSE_MAX: ${{ steps.fs.outputs.pause_max || vars.SHORTS_PAUSE_MAX || '6' }}
+          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
+          SHORTS_BATCH_LIMIT_MIN: ${{ vars.SHORTS_BATCH_LIMIT_MIN || '60' }}
+          SHORTS_BUDGET_MIN: ${{ vars.SHORTS_BUDGET_MIN || '205' }}
+          # Private empty home folder for this step (same as the long landscape job).
+          HOME: ${{ github.workspace }}/flow-batch/home
+          USERPROFILE: ${{ github.workspace }}/flow-batch/home
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_shorts_cloud.js"
+
+      # The kept batch pictures go back into downloads/final (always, also when the run was stopped or timed out).
+      - name: Put the batch images together
+        if: always() && steps.fs.outputs.engine != 'extension'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: node run_shorts_laptop.js finalize
+
+      # OLD engine (package flow_cloud.engine = "extension"): the ZAPI extension, as before 2026-12-15.
+      - name: Run Flow Cloud batch (extension engine, fresh session after every block)
+        if: steps.fs.outputs.engine == 'extension'
         continue-on-error: true
         timeout-minutes: 105
         working-directory: flow-batch
         env:
           PROMPTS_FILE: prompts/shorts_flow.json
-          FLOW_ASPECT: ${{ vars.FLOW_ASPECT || '3:4' }}
+          FLOW_ASPECT: ${{ steps.fs.outputs.aspect || vars.FLOW_ASPECT || '3:4' }}
           FLOW_COUNT: "1"
-          FLOW_MODEL: ${{ vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_MODEL: ${{ steps.fs.outputs.model || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
           FLOW_STEP_LIMIT_MIN: "95"
           EXT_UI_WIDTH: "0"
           SHORTS_BLOCK_SESSIONS: ${{ vars.SHORTS_BLOCK_SESSIONS || '5' }}
