@@ -41,8 +41,9 @@ name: Long Landscape Video
 #               Variables (en): LONG_GEMINI_VOICE (default Puck), LONG_GEMINI_STYLE (default: the reel-narrator style).
 #               Variables (hi): LONG_HI_GEMINI_VOICE (default Iapetus), LONG_HI_GEMINI_STYLE (default: the Shorts Hindi style).
 #               A voice_style written in the package wins for that video. Shorts are not affected.
-#   flow_cloud: Flow Cloud (GitHub VM, Playwright Chromium + the ZAPI extension under xvfb). Runs only in mode "cloud". Pass 1 up to 190 min,
-#               pass 2 (fresh browser, only what is missing) up to 110 min more. After the run the images go to Google Drive and the copy is
+#   flow_cloud: Flow Cloud (GitHub VM, Playwright Chromium + the ZAPI extension under xvfb). Runs only in mode "cloud". Pass 1 up to 205 min,
+#               pass 2 (fresh browser, only what is missing) up to 115 min more (2026-12-15: was 190 + 110; the job limit of GitHub-hosted runners
+#               is 360 min, so this is about all that fits). After the run the images go to Google Drive and the copy is
 #               CHECKED with rclone; without a verified Drive copy they are also uploaded as the "long-images" artifact (make uses that).
 #               The job fails when an image is still missing, so no video is made from a half set; run the same package again to continue.
 #               Needs the repository secret RCLONE_CONF and a Flow Cloud login session (Flow Cloud Login Refresh).
@@ -258,7 +259,7 @@ jobs:
     needs: prepare
     if: needs.prepare.result == 'success' && needs.prepare.outputs.mode == 'cloud'
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 360
     outputs:
       drive_ok: ${{ steps.drive.outputs.verified }}
     env:
@@ -357,7 +358,7 @@ jobs:
       - name: Flow Cloud images, pass 1 (batches of 20 with pauses, one browser, one Flow tab)
         id: pass1
         continue-on-error: true
-        timeout-minutes: 200
+        timeout-minutes: 215
         working-directory: flow-batch
         env:
           FLOW_BROWSER: chromium
@@ -365,7 +366,7 @@ jobs:
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_BUDGET_MIN: "190"
+          LONG_BUDGET_MIN: "205"
           # "Unusual activity" blocks: 5 retries inside the session (the same Flow tab), then more attempts in this run, then pass 2.
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
@@ -393,7 +394,7 @@ jobs:
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_BUDGET_MIN: "110"
+          LONG_BUDGET_MIN: "115"
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
           LONG_BLOCK_SESSIONS: "10"
