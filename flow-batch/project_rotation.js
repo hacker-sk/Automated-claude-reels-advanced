@@ -26,6 +26,11 @@
 //   and always saves debug/new-project-home.png, debug/new-project-projects.png and debug/new-project-labels.txt (every visible button / link
 //   label) when it has to look further, so a changed page can be diagnosed from the debug files. The "is a project open" check no longer
 //   depends on the word "Library" alone (it also accepts "All media" or the prompt box of a project page).
+//
+// CHANGE (Dec 15, second fix, from the real run log): the Projects tab was never clicked. Flow's tab button text is "grid_viewProjects" (icon
+// name and label with NO space between them), and findProjectsTab() only accepted "grid_view Projects" (with a space). It now accepts both.
+// The tab click is also tried a second time if "New project" still has not shown up, and a log line says when no Projects tab was found.
+// The start-page prompt box click now falls back to a plain mouse click on the box when Playwright's click times out.
 const fs = require("fs");
 const path = require("path");
 
@@ -109,7 +114,8 @@ function findNewProject(page) {
 }
 
 // The "Projects" tab of the redesigned start page (Quick flows / Projects / Academy): the smallest visible tab, button or link that says
-// just "Projects" (its icon name may come first, e.g. "grid_view Projects"). Returns { x, y, w, h, text } or null.
+// just "Projects". Its icon name comes first and is glued to the label in the page text ("grid_viewProjects", no space), so both
+// "grid_viewProjects" and "grid_view Projects" are accepted. Returns { x, y, w, h, text } or null.
 function findProjectsTab(page) {
   return page.evaluate(() => {
     let best = null;
@@ -118,7 +124,7 @@ function findProjectsTab(page) {
       if (!b.width || !b.height || b.bottom < 0 || b.top > window.innerHeight) continue;
       const t = (el.textContent || "").replace(/\s+/g, " ").trim();
       const a = (el.getAttribute("aria-label") || "").trim();
-      if (!((t.length < 30 && /^([a-z_]+ )?projects$/i.test(t)) || /^projects$/i.test(a))) continue;
+      if (!((t.length < 30 && /^([a-z_]+ ?)?projects$/i.test(t)) || /^projects$/i.test(a))) continue;
       const area = b.width * b.height;
       if (!best || area < best.area) best = { x: b.x + b.width / 2, y: b.y + b.height / 2, w: b.width, h: b.height, area, text: (t || a).slice(0, 30) };
     }
@@ -379,7 +385,14 @@ async function createViaPrompt(page, h, oldId) {
     console.log("::warning::Project rotation: no 'New project' button and no existing project - opening a new project by sending one short prompt from the start page (FLOW_PROJECT_VIA_PROMPT=off to switch off)");
     const b = await box.boundingBox().catch(() => null);
     if (b) { await h.moveTo(page, b.x + b.width * 0.3 + h.rand(-6, 6), b.y + b.height / 2 + h.rand(-3, 3)); await h.pause(120, 400); }
-    await box.click({ timeout: 8000 });
+    try {
+      await box.click({ timeout: 8000 });
+    } catch (e) {
+      // Playwright's click timed out (something covers the box or it is not "stable"): a plain mouse click on the box instead
+      console.log("Project rotation: the prompt box click timed out - clicking it with the mouse");
+      if (!b) throw e;
+      await page.mouse.click(b.x + b.width * 0.3, b.y + b.height / 2);
+    }
     await h.pause(400, 1100);
     const words = ["a simple pencil sketch of a tree", "a quiet village street in watercolor", "a small boat on a calm lake, storybook style"];
     await h.type(page, words[Math.floor(Math.random() * words.length)]);
@@ -408,18 +421,18 @@ async function createProject(page, h, backUrl) {
     await closeBanner(page, h);
     await h.wander(page);
     let btn = null;
-    let tabTried = false;
+    let tabTries = 0;
     for (let i = 0; i < 12 && !btn; i++) {
       btn = await findNewProject(page).catch(() => null);
       if (!btn) {
         if (i === 4 || i === 8) await dismissWelcome(page, h); // a pop-up that appeared late
-        if (i >= 2 && !tabTried) {
+        if ((i >= 2 && tabTries === 0) || (i >= 6 && tabTries === 1)) {
           // redesigned start page: "New project" is not on it, it is behind the "Projects" tab (Quick flows / Projects / Academy)
-          tabTried = true;
-          await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
+          tabTries++;
+          if (tabTries === 1) await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-home.png") }).catch(() => {});
           const tab = await findProjectsTab(page).catch(() => null);
           if (tab) {
-            console.log("Project rotation: no 'New project' on the start page - opening the '" + tab.text + "' tab");
+            console.log("Project rotation: no 'New project' on the start page - opening the '" + tab.text + "' tab" + (tabTries > 1 ? " (second try)" : ""));
             await h.moveTo(page, tab.x + h.rand(-3, 3), tab.y + h.rand(-2, 2), { size: Math.min(tab.w, tab.h) });
             await h.pause(80, 250);
             await page.mouse.down();
@@ -427,6 +440,8 @@ async function createProject(page, h, backUrl) {
             await page.mouse.up();
             await h.pause(1800, 3200);
             await page.screenshot({ path: path.join(DEBUG_DIR, "new-project-projects.png") }).catch(() => {});
+          } else {
+            console.log("Project rotation: no 'Projects' tab found on the start page");
           }
         }
         await h.pause(900, 1500);
