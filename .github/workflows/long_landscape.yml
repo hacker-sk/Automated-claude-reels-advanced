@@ -20,11 +20,14 @@ name: Long Landscape Video
 #   already on Drive back (images made by the other mode too) and makes ONLY the missing images; the make job joins the images of both modes.
 #   (A package that never had an image_mode key has an id made from the whole file; decide the key before the first run.)
 #
-# SAME ENGINE IN BOTH MODES (flow-batch/run_long_laptop.js; the cloud job starts it through run_long_cloud.js on the VM):
+# SAME ENGINE IN BOTH MODES (flow-batch/run_long_laptop.js; BOTH jobs start it through run_long_cloud.js since 2026-12-15):
 #   one live browser and ONE Flow tab for every batch of a pass: no reload between batches. Inside a batch an "unusual activity" block is retried
 #   5 times (reload Flow, submit the missing prompts again); only after those are used up Flow is reloaded for good, and pass 2 starts a fresh
 #   browser and makes only what is still missing. The last batch makes whatever is left (it may be smaller than the batch size).
-#   Laptop: batches of 26, random pause 1.5-2.5 min. Cloud: batches of 20, random pause 2-6 min.
+#   Laptop AND Cloud (2026-12-15, the settings live in run_long_cloud.js): batches of 5, 45-90 s between two images, random pause 2-6 min.
+#   IMAGE ENGINE "direct" in both: no ZAPI extension; every prompt is typed key by key into Flow's own prompt box (human_type.js). On the laptop
+#   the real Chrome is started with --disable-extensions for this job only (FLOW_NO_EXT=1, ensure_browser.js); Flow Batch Images and the Shorts
+#   laptop job keep their ZAPI extension.
 #   BROWSER WARM-UP DURING WAITS (both): in the pause between batches, the retry waits and the wait before an extra attempt, a temporary tab visits
 #   random image / art / design sites (flow-batch/warm_sites.js), moves the mouse, scrolls and clicks a plain link; then the tab is closed and the
 #   Flow tab comes back to the front. Every wait still lasts its full time.
@@ -50,7 +53,9 @@ name: Long Landscape Video
 #   flow:       Flow Laptop (HOME LAPTOP, self-hosted runner, the real signed-in Google Chrome that Flow Manual Login set up, window hidden
 #               off-screen, same setup as "Flow Batch Images"). Runs only in mode "laptop". Finished images that an earlier failed / cancelled run left
 #               on the laptop (never uploaded) are RESCUED into flow-batch/long_images and sent to Drive at once (recover_images.js).
-#               Pass 1 up to 330 min; pass 2 restarts Chrome and makes only what is still missing (up to 120 min more). After the run the images
+#               Pass 1 up to 525 min; pass 2 restarts Chrome and makes only what is still missing (up to 170 min more). (2026-12-15: was 330 + 120;
+#               batches of 5 with 45-90 s between images and 2-6 min pauses are slower than the old laptop pace, and a self-hosted job may run long.)
+#               After the run the images
 #               go to Google Drive, the copy is CHECKED with rclone, and only then are they deleted from the laptop. Without a verified Drive copy
 #               they stay on the laptop and are also uploaded as the "long-images" artifact. Needs the repository secret RCLONE_CONF.
 #               The laptop must be on, signed in to Windows, with the runner running; otherwise this job waits in the queue.
@@ -470,12 +475,16 @@ jobs:
   # ---------------------------------------------------------------------------------------------------------------------------------
   # FLOW LAPTOP: ALL images are made on the HOME LAPTOP (real signed-in Chrome, hidden). Runs only when the package says image_mode "laptop".
   # Images -> Google Drive (checked) -> deleted from the laptop. The job id stays "flow" (Long Landscape Auto Resume watches that name).
+  # 2026-12-15: the images are made exactly like on Flow Cloud: run_long_cloud.js (batches of 5, 45-90 s between images, 2-6 min pauses with
+  # browsing) and the DIRECT image engine (no ZAPI extension: Chrome starts with --disable-extensions because of FLOW_NO_EXT=1, and every
+  # prompt is typed key by key into Flow's own prompt box). To go back to the old extension engine, run run_long_laptop.js in the two
+  # pass steps and remove FLOW_ENGINE / FLOW_NO_EXT from the three steps below.
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     needs: prepare
     if: needs.prepare.result == 'success' && needs.prepare.outputs.mode == 'laptop'
     runs-on: self-hosted
-    timeout-minutes: 600
+    timeout-minutes: 840
     outputs:
       drive_ok: ${{ steps.drive.outputs.verified }}
     defaults:
@@ -573,24 +582,28 @@ jobs:
           node recover_images.js
           node drive_upload.js "${{ steps.sub.outputs.name }}"
 
-      - name: Make sure the signed-in browser is open (real Chrome, off-screen by default)
+      - name: Make sure the signed-in browser is open (real Chrome, off-screen by default, no extension)
         working-directory: flow-batch
         env:
           FLOW_WINDOW: ${{ vars.FLOW_WINDOW || 'hidden' }}
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
         run: node ensure_browser.js
 
-      - name: Flow images, pass 1 (batches with pauses, one run)
+      - name: Flow images, pass 1 (batches with pauses, one run, direct engine like Flow Cloud)
         id: pass1
         continue-on-error: true
-        timeout-minutes: 360
+        timeout-minutes: 540
         working-directory: flow-batch
         env:
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_BUDGET_MIN: "330"
+          LONG_BUDGET_MIN: "525"
           # "Unusual activity" blocks: use every chance. 5 reloads inside a batch (random waits), then up to 10 more attempts in the
-          # same run, up to 6 normal rounds, and the pass 2 step after that. (Batch size and pause: run_long_laptop.js item 14.)
+          # same run, up to 6 normal rounds, and the pass 2 step after that. (Batch size and pause: run_long_cloud.js.)
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
           LONG_BLOCK_SESSIONS: "10"
@@ -603,7 +616,7 @@ jobs:
           # Private empty home folder for this step, so run_flow.js never scans or empties your real Downloads folder.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        run: node run_long_laptop.js
+        run: node run_long_cloud.js
 
       - name: Restart the browser for pass 2
         if: always() && steps.pass1.outcome == 'failure'
@@ -611,19 +624,23 @@ jobs:
         working-directory: flow-batch
         env:
           FLOW_WINDOW: ${{ vars.FLOW_WINDOW || 'hidden' }}
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
         run: node ensure_browser.js
 
       - name: Flow images, pass 2 (only what is still missing)
         id: pass2
         if: always() && steps.pass1.outcome == 'failure'
         continue-on-error: true
-        timeout-minutes: 142
+        timeout-minutes: 190
         working-directory: flow-batch
         env:
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
           FLOW_URL: https://flow.google.com/
-          LONG_BUDGET_MIN: "120"
+          LONG_BUDGET_MIN: "170"
           FLOW_BLOCK_WAITS: "4-8"
           LONG_FRESH_CAP: "10"
           LONG_BLOCK_SESSIONS: "10"
@@ -634,7 +651,7 @@ jobs:
           LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        run: node run_long_laptop.js
+        run: node run_long_cloud.js
 
       - name: Upload the images to Google Drive (and check the copy)
         id: drive
