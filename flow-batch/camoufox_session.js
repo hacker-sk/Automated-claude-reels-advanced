@@ -1,13 +1,15 @@
-// Preload for the CAMOUFOX browser (FLOW_BROWSER=camoufox). Replaces use_profile_session.js in the long-landscape cloud batches
-// (run_long_cloud.js swaps "./use_profile_session.js" for this file). With any other FLOW_BROWSER value it does nothing.
+// Preload for the CAMOUFOX browser (FLOW_BROWSER=camoufox). With any other FLOW_BROWSER value it does nothing.
 //
-// Why: Camoufox is Firefox, so there is no CDP (no connectOverCDP, no newCDPSession, no port 9333). Instead every batch process starts its
-// OWN Camoufox with a persistent profile folder (flow-batch/camoufox-profile) and the Google cookies saved in session/cookies.json are put
-// in when the profile holds no Google login. When the batch ends, the newest Google cookies are written back to session/cookies.json.
+// Camoufox is Firefox, so there is no CDP (no connectOverCDP, no newCDPSession, no port 9333). This file replaces chromium.launchPersistentContext
+// with a Camoufox launch (playwright's firefox.launchPersistentContext + camoufox-js launchOptions) and removes every Chromium-only option
+// (args, channel, ignoreDefaultArgs, clipboard permissions, ...), because Firefox refuses them. The profile folder is flow-batch/camoufox-profile;
+// the Google cookies of session/cookies.json are put in when the profile holds no Google login; the newest Google cookies are written back to
+// session/cookies.json when the context closes.
 //
-// How it hooks in: run_flow*.js call chromium.launchPersistentContext(...). This file replaces that one function with a Camoufox launch
-// (playwright's firefox.launchPersistentContext + camoufox-js launchOptions) and removes every Chromium-only option (args, channel,
-// ignoreDefaultArgs, clipboard permissions, ...), because Firefox refuses them.
+// TWO WAYS IT IS USED:
+//   1. camoufox_host.js (default of run_long_cloud.js, CAMOUFOX_SHARED=1): the host requires this file ONCE and launches the one browser of the
+//      whole run. All batches then run inside the host and share that browser (see camoufox_host.js). The host uses the exports below.
+//   2. CAMOUFOX_SHARED=0: run_long_cloud.js swaps use_profile_session.js for this file and every batch process starts its own Camoufox.
 //
 // Env: CAMOUFOX_HEADLESS = true | false | virtual (default: false when DISPLAY is set - the job runs under xvfb - else "virtual")
 //      CAMOUFOX_HUMANIZE = 1 -> Camoufox's own human-like mouse movement (default off: human.js already moves the mouse)
@@ -44,6 +46,19 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
     }
     return out;
   }
+
+  // Writes the newest Google cookies of the browser to session/cookies.json (the saved login). Never throws.
+  async function saveGoogleCookies(ctx) {
+    try {
+      const fresh = (await ctx.cookies()).filter(isGoogle);
+      if (fresh.length) {
+        fs.mkdirSync(path.dirname(SESS_FILE), { recursive: true });
+        fs.writeFileSync(SESS_FILE, JSON.stringify(fresh));
+        console.log("Camoufox: saved " + fresh.length + " Google cookies to session/cookies.json");
+      }
+    } catch (e) { console.log("Camoufox: could not save the cookies:", short(e)); }
+  }
+  module.exports = { saveGoogleCookies, PROFILE };
 
   // Only options Firefox accepts. Camoufox sets the user agent, locale details and screen itself, so those are not passed on.
   function firefoxContextOptions(o) {
@@ -101,20 +116,12 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
       }
     } catch (e) { console.log("Camoufox: cookie check failed:", short(e)); }
 
-    // run_flow*.js may inject cookies / clear them itself (second attempt): leave the first call alone like use_profile_session.js does.
     const realClose = ctx.close.bind(ctx);
     let closed = false;
     ctx.close = async function (...a) {
       if (closed) return;
       closed = true;
-      try {
-        const fresh = (await ctx.cookies()).filter(isGoogle);
-        if (fresh.length) {
-          fs.mkdirSync(path.dirname(SESS_FILE), { recursive: true });
-          fs.writeFileSync(SESS_FILE, JSON.stringify(fresh));
-          console.log("Camoufox: saved " + fresh.length + " Google cookies to session/cookies.json");
-        }
-      } catch (e) { console.log("Camoufox: could not save the cookies:", short(e)); }
+      await saveGoogleCookies(ctx);
       try { return await realClose(...a); } catch (e) {}
     };
     return ctx;

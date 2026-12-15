@@ -3,23 +3,26 @@ Repo: hacker-sk/stickman-renderer | Branch: camoufox-flow-cloud | Goal: replace 
 User rules: save progress here every ~4-5 steps, ONE file only; push code per finished part; short status text in chat; do not over-test.
 
 ## Verified facts
-- Chain: long_landscape.yml job flow_cloud -> run_long_cloud.js (string-patches run_long_laptop.js in memory) -> run_long_laptop.js spawns ONE CHILD PER BATCH: node -r ./use_profile_session.js -r ./flow_tab_keep.js -r ./human_type_preload.js run_flow_direct.js, and FORCES env FLOW_LAUNCH=live for them.
-- use_profile_session.js live mode = chromium.connectOverCDP(9333). Camoufox is Firefox: NO CDP.
-- camoufox-js API (verified): npm i camoufox-js ; npx camoufox-js fetch ; import {launchOptions, launchServer, Camoufox} ; launchServer cannot serve a persistent context ; use firefox.launchPersistentContext(dir, {...await launchOptions({headless})}).
-- Only ensure_browser.js + use_profile_session.js use CDP calls. pause_browse.js checks http://127.0.0.1:9333/json/version and just WAITS if unreachable (safe, but no browsing in pauses on Camoufox).
-- run_flow_direct.js has no CDP calls.
+- Chain: long_landscape.yml job flow_cloud -> run_long_cloud.js (string-patches run_long_laptop.js in memory) -> run_long_laptop.js spawns ONE CHILD PER BATCH (cp.spawnSync, blocking): node -r ./use_profile_session.js -r ./flow_tab_keep.js -r ./human_type_preload.js run_flow_direct.js, FORCES env FLOW_LAUNCH=live, FLOW_KEEP_FLOW_TAB=1, FLOW_REUSE_FLOW_TAB=0|1 (laptopReuse(): 0 in the first batch of a process and after a blocked / empty batch).
+- With Chromium the browser is started once by ensure_browser.js (port 9333); every batch child attaches by CDP; flow_tab_keep.js leaves the Flow tab open and the next batch finds it in ctx.pages().
+- Camoufox is Firefox: NO CDP. A Playwright launchServer closes the contexts of a client when it disconnects (ConnectedBrowserDispatcher), so the browser/tab cannot be shared between processes. => the batches must run INSIDE the process that owns the browser.
+- camoufox-js API (verified): npm i camoufox-js ; npx camoufox-js fetch ; import {launchOptions, launchServer, Camoufox} ; use firefox.launchPersistentContext(dir, {...await launchOptions({headless})}).
+- run_flow_direct.js: module-level state, ends with process.exit(0|1), calls chromium.launchPersistentContext(...) then context.newPage() (first = Flow tab), context.close() at the end, pauseBrowse.waitBrowsing(context, flow, ms) in-process for delays. No CDP calls.
+- pause_browse.js (run by run_long between batches, as its own process) attaches on port 9333 and just WAITS when unreachable (safe, but no browsing in the 2-6 min pauses on Camoufox).
 
-## DESIGN (chosen)
-No shared browser. Each batch child starts its OWN Camoufox (persistent profile flow-batch/camoufox-profile), cookies injected from session/cookies.json if profile has no Google login, cookies saved back at ctx.close. Hook = replacing chromium.launchPersistentContext in a preload. Chromium-only options stripped.
-KNOWN TRADE-OFF: the Flow tab no longer survives between batches (browser lives per batch process) -> Flow is reloaded each batch. FLOW_REUSE_FLOW_TAB=1 in later batches must fall back to opening Flow (UNVERIFIED in run_flow_direct.js).
+## DESIGN (current, 2026-12-15, user wants: all batches of a pass in the SAME session like Chromium; reload only after all in-session retries are used; pass 2 = fresh session; login saved from the same browser)
+- camoufox_host.js = ONE long-lived process that owns ONE Camoufox persistent context (profile flow-batch/camoufox-profile) for the whole run. run_long_cloud.js starts it (waits for flow-batch/long_debug/camoufox_host.json) and replaces the batch command by  node camoufox_host.js batch  (client: POSTs its env to http://127.0.0.1:9444/batch, waits, exits with the batch's code). Host runs run_flow_direct.js in-process (fresh require, env replaced, process.exit trapped), hands it a per-batch Proxy facade of the shared context (listeners + extra tabs removed at ctx.close(), cookies saved, browser stays). flow_tab_keep.js + human_type_preload.js are loaded once in the host. At the end run_long_cloud's exit handler runs  node camoufox_host.js stop  (cookies saved, browser closed).
+- Fresh Flow load (FLOW_REUSE_FLOW_TAB != 1): host closes old Flow tabs first. Pass 2 = new run_long_cloud.js process = new host = new browser (profile + session/cookies.json kept).
+- CAMOUFOX_SHARED=0 = old per-batch browser (camoufox_session.js swap) as a fallback.
 
 ## DONE (pushed to branch)
-- [x] flow-batch/camoufox_session.js  (new preload, active only when FLOW_BROWSER=camoufox)
-- [x] flow-batch/run_long_cloud.js    (when FLOW_BROWSER=camoufox: swaps "./use_profile_session.js" -> "./camoufox_session.js" in run_long_laptop source; errors if not direct engine)
-- [x] .github/workflows/long_landscape.yml job flow_cloud (commit d3f84b7): removed ZAPI extension download + Chromium install + ensure_browser.js; added cache of flow-batch/home/.cache/camoufox, `npm i --no-save camoufox-js`, `npx playwright install-deps firefox`, `npx camoufox-js fetch` (all with HOME=flow-batch/home, same as the pass steps); both passes env FLOW_BROWSER=camoufox, FLOW_ENGINE=direct, FLOW_NO_EXT=1; run = xvfb-run ... "node run_long_cloud.js". Chromium history cache steps removed. Laptop job `flow` untouched (still Chrome + ensure_browser.js).
+- [x] flow-batch/camoufox_session.js (launch replacement; now exports saveGoogleCookies + PROFILE)
+- [x] flow-batch/camoufox_host.js (NEW: shared browser host + batch client + stop)
+- [x] flow-batch/run_long_cloud.js (CAMOUFOX: shared host by default, anchor-checked swap of the batch command, host start/stop)
+- [x] .github/workflows/long_landscape.yml job flow_cloud (commit d3f84b7): Camoufox cache/install, FLOW_BROWSER=camoufox, FLOW_ENGINE=direct, FLOW_NO_EXT=1 in both passes, xvfb-run node run_long_cloud.js. Laptop job `flow` untouched. (No change needed for the shared host.)
 
 ## TODO
-- [ ] Open PR camoufox-flow-cloud -> default branch, then run the workflow once (package with image_mode cloud) to see the first real result. Not tested yet (user rule: no unnecessary tests).
-- [ ] If the run fails: read the log. Likely spots: (a) camoufox_session.js launchOptions args (headless vs xvfb), (b) cookies.json format from Flow Cloud Login Refresh (Chromium format -> Firefox sameSite values), (c) run_flow_direct.js / flow_tab_keep.js Chromium-only calls (clipboard permissions, downloads), (d) FLOW_REUSE_FLOW_TAB in later batches.
-- [ ] Check 'Flow Cloud Login Refresh' workflow: it still logs in with Chromium; Google may reject cookies made in Chromium when used in Firefox/Camoufox (different fingerprint). If so, that login workflow needs Camoufox too (next part of the task).
-- [ ] Optional: pause_browse.js Camoufox support (currently just waits). Stale comment in camoufox_session.js can be deleted.
+- [ ] 'Flow Cloud Login Refresh' workflow: still logs in with Chromium and writes session/cookies.json. Google may reject Chromium-made cookies in Camoufox. Make it log in with Camoufox (same camoufox-profile / cookies.json format) so the saved login is made in the same browser. NOT STARTED: read the workflow + its login script first.
+- [ ] Open PR camoufox-flow-cloud -> default branch, run the workflow once (package with image_mode cloud). Nothing has been run yet (user rule: no unnecessary tests).
+- [ ] If the run fails: read the log. Likely spots: (a) host start (camoufox_host.js wait 180 s, long_debug/camoufox_host.failed), (b) cookies.json format (Chromium -> Firefox sameSite), (c) run_flow_direct.js in-process quirks (leftover timers / listeners of earlier batches, pauseBrowse.waitBrowsing on Firefox), (d) human_type_preload.js loaded before flow_match in the host (same order as before for batch 1).
+- [ ] Optional: browsing in the 2-6 min pauses on Camoufox (pause_browse.js needs CDP; could call waitBrowsing(ctx, flow, ms) inside the host instead). Stale/unused: none.
