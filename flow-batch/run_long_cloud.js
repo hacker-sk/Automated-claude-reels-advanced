@@ -15,6 +15,14 @@
 //              mixed / paste are still possible) and the wait for one image is 7 minutes (typing takes time), FLOW_PROMPT_WAIT_SECONDS.
 //   extension  (anything else / missing) the old way: run_flow_patched_long.js drives the ZAPI FLOW extension.
 //
+// CAMOUFOX (2026-12-15): FLOW_BROWSER=camoufox (set by the flow_cloud job) makes every batch run in Camoufox (stealth Firefox) instead of
+// Chromium. Direct engine only (the ZAPI extension is a Chrome extension). Camoufox has no CDP, so the batches cannot attach to a shared
+// browser from separate processes. Default (CAMOUFOX_SHARED unset or 1): this file starts camoufox_host.js, ONE process that owns ONE Camoufox
+// browser for the whole run and runs every batch inside itself; the batch command of run_long_laptop.js becomes  node camoufox_host.js batch
+// (sends the batch to the host and waits). Result = the Chromium behaviour: one browser, one login, one Flow tab, batches one after another
+// without a reload; Flow is loaded again only after a blocked batch (all in-session retries used) and in the first batch of every pass (pass 2
+// is a new process = a new browser). CAMOUFOX_SHARED=0: old way, every batch starts its own Camoufox (camoufox_session.js).
+//
 // Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
 //   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
 //     makes whatever is left, e.g. 2), not 26;
@@ -31,6 +39,7 @@
 // is reloaded only after the 5 in-session "unusual activity" retries are used up, and then the workflow's pass 2 starts a fresh browser.
 const fs = require("fs");
 const path = require("path");
+const cp = require("child_process");
 const Module = require("module");
 
 const ROOT = __dirname;
@@ -43,7 +52,13 @@ const ENGINE = (() => {
   try { return fs.readFileSync(path.join(ROOT, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
 })();
 const DIRECT = ENGINE === "direct";
+const CAMOUFOX = String(process.env.FLOW_BROWSER || "").trim().toLowerCase() === "camoufox";
+const SHARED = CAMOUFOX && String(process.env.CAMOUFOX_SHARED || "1").trim() !== "0";
 const WHERE = process.env.FLOW_NO_EXT === "1" ? "on the home LAPTOP" : "on the VM";
+if (CAMOUFOX && !DIRECT) {
+  console.error("::error::run_long_cloud.js: FLOW_BROWSER=camoufox needs the direct image engine (FLOW_ENGINE=direct or image_engine.txt = direct): the ZAPI extension cannot run in Firefox.");
+  process.exit(1);
+}
 if (DIRECT) {
   process.env.FLOW_ENGINE = "direct";
   if (!process.env.FLOW_TYPE_MODE) process.env.FLOW_TYPE_MODE = "type";                 // type every prompt key by key (human_type.js)
@@ -68,7 +83,60 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
-console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)"));
+
+// Camoufox, shared browser: starts camoufox_host.js and waits (synchronously: the code below runs spawnSync batches) until its browser is up.
+function startCamoufoxHost() {
+  const stateFile = path.join(ROOT, "long_debug", "camoufox_host.json");
+  const failFile = path.join(ROOT, "long_debug", "camoufox_host.failed");
+  try { fs.mkdirSync(path.dirname(stateFile), { recursive: true }); fs.rmSync(stateFile, { force: true }); fs.rmSync(failFile, { force: true }); } catch (e) {}
+  const host = cp.spawn(process.execPath, ["camoufox_host.js"], { cwd: ROOT, stdio: "inherit", env: process.env });
+  host.unref();
+  const sleepMs = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) {} };
+  const end = Date.now() + 180000;
+  while (!fs.existsSync(stateFile)) {
+    if (fs.existsSync(failFile)) {
+      console.error("::error::run_long_cloud.js: the Camoufox host could not start the browser: " + (() => { try { return fs.readFileSync(failFile, "utf8"); } catch (e) { return ""; } })());
+      try { host.kill(); } catch (e) {}
+      process.exit(1);
+    }
+    if (Date.now() > end) {
+      console.error("::error::run_long_cloud.js: the Camoufox host was not ready after 180 s.");
+      try { host.kill(); } catch (e) {}
+      process.exit(1);
+    }
+    sleepMs(500);
+  }
+  // end of the run: the host saves the Google cookies, closes the browser and ends (synchronous, so the step does not end before that)
+  process.on("exit", () => {
+    try { cp.spawnSync(process.execPath, ["camoufox_host.js", "stop"], { cwd: ROOT, stdio: "inherit", env: process.env, timeout: 90000 }); } catch (e) {}
+    try { host.kill(); } catch (e) {}
+  });
+}
+
+if (CAMOUFOX && SHARED) {
+  // The batch command becomes  node camoufox_host.js batch  (the host runs run_flow_direct.js inside the one shared browser).
+  const A = '["-r", "./use_profile_session.js", "-r", "./flow_tab_keep.js", "-r", "./human_type_preload.js", "run_flow_direct.js"]';
+  const n = src.split(A).length - 1;
+  if (n !== 1) {
+    console.error("::error::run_long_cloud.js: camoufox batch command found " + n + " time(s) in run_long_laptop.js (expected 1) - stopping. run_long_laptop.js changed; this wrapper needs an update.");
+    process.exit(1);
+  }
+  src = src.replace(A, () => '["camoufox_host.js", "batch"]');
+  startCamoufoxHost();
+  console.log("run_long_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch is sent to the host");
+} else if (CAMOUFOX) {
+  // Old way (CAMOUFOX_SHARED=0): the batch preload use_profile_session.js (attaches to Chromium over CDP) becomes camoufox_session.js
+  // (starts its own Camoufox). Every occurrence is replaced (the spawn line may exist more than once); at least one must exist.
+  const A = '"./use_profile_session.js"';
+  const n = src.split(A).length - 1;
+  if (n < 1) {
+    console.error("::error::run_long_cloud.js: camoufox swap found " + A + " " + n + " times in run_long_laptop.js (expected 1 or more) - stopping. run_long_laptop.js changed; this wrapper needs an update.");
+    process.exit(1);
+  }
+  src = src.split(A).join('"./camoufox_session.js"');
+  console.log("run_long_cloud.js: CAMOUFOX browser - " + n + " batch preload(s) use_profile_session.js -> camoufox_session.js (every batch starts its own Camoufox)");
+}
+console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)") + " | browser: " + (CAMOUFOX ? (SHARED ? "CAMOUFOX (Firefox), one shared browser" : "CAMOUFOX (Firefox), one browser per batch") : "Chromium/Chrome"));
 
 const m = new Module(FILE, module);
 m.filename = FILE;

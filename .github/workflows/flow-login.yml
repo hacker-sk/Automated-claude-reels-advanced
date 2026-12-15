@@ -1,8 +1,18 @@
 name: Flow Cloud Login Refresh
 # FLOW CLOUD (the GitHub VM, image_mode "flow_cloud" in shorts.yml). This signs in to Google Flow on a GitHub VM and saves the CLOUD session
 # (cache flow-cloud-session-*). It is NOT the laptop login: the laptop uses 'Flow Manual Login' and its own browser profile.
+# Input 'browser' (default camoufox): the login is made in Camoufox, the same browser the Flow Cloud long-video job uses (flow-batch/login_flow_camoufox.js).
+# Pick chromium for the old Chromium login.
 on:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: "Browser used for the login (must match the browser of the Flow job that uses the session)"
+        type: choice
+        options:
+          - camoufox
+          - chromium
+        default: camoufox
 # One cloud login at a time (it writes the cloud session cache).
 concurrency:
   group: flow-cloud-session
@@ -35,13 +45,19 @@ jobs:
           path: |
             ~/.npm
             ~/.cache/ms-playwright
+            ~/.cache/camoufox
             flow-batch/node_modules
-          key: flow-cloud-login-deps-${{ runner.os }}-${{ hashFiles('flow-batch/package.json') }}
+          key: flow-cloud-login-deps-${{ runner.os }}-${{ inputs.browser || 'camoufox' }}-${{ hashFiles('flow-batch/package.json') }}
       - name: Install dependencies
         working-directory: flow-batch
         run: |
           npm install --no-audit --no-fund
-          npx playwright install chromium
+          if [ "${{ inputs.browser || 'camoufox' }}" = "camoufox" ]; then
+            npm install --no-save --no-audit --no-fund camoufox-js
+            npx camoufox-js fetch
+          else
+            npx playwright install chromium
+          fi
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb
       # The newest saved cloud session also holds project.json (the project in use + the 4-5 run counter shared by the Flow Cloud workflows).
       # Restore it first, so the new cache saved below keeps that file next to the fresh cookies. The old name flow-session- is only a
@@ -61,7 +77,8 @@ jobs:
           FLOW_GOOGLE_PASSWORD: ${{ secrets.FLOW_GOOGLE_PASSWORD }}
           FLOW_GOOGLE_TOTP_SECRET: ${{ secrets.FLOW_GOOGLE_TOTP_SECRET }}
           LOGIN_WAIT_SEC: "270"
-        run: xvfb-run -a --server-args="-screen 0 1440x900x24" node login_flow.js
+          LOGIN_SCRIPT: ${{ (inputs.browser || 'camoufox') == 'camoufox' && 'login_flow_camoufox.js' || 'login_flow.js' }}
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" node "$LOGIN_SCRIPT"
       - name: Save new Flow Cloud session
         if: success() && hashFiles('flow-batch/session/cookies.json') != ''
         uses: actions/cache/save@v4
