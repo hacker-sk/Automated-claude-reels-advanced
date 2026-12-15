@@ -7,12 +7,13 @@
 //   - every key has its own delay: common letter pairs are quicker, capitals / digits / punctuation slower, the first letter of a word a bit slower;
 //   - pauses: a short one between some words, longer ones after commas and full stops, and every 8-20 words a "thinking" pause of 1-3 s;
 //   - hesitation INSIDE a word: now and then (long words) it stops after 2-5 letters for a third of a second or more, then finishes the word;
-//   - typos (2026-12-14: random count): each text gets its own number of typos, 0 to 3 (about 25% none, 30% one, 25% two, 20% three), at random
-//     places (never in the first 3 characters). A typo hits a neighbouring key, sometimes one or two more letters follow, then it notices, waits,
-//     deletes with Backspace and types the right letters. maxTypos (default 3) is the upper limit; with maxTypos 1 the text gets exactly one;
+//   - typos (2026-12-15: 0 to 5): each text gets its own number of typos, 0 to 5 (about 15% none, 20% one, 20% two, 20% three, 15% four,
+//     10% five), at random places (never in the first 3 characters). A typo hits a neighbouring key, sometimes one or two more letters follow,
+//     then it notices, waits, deletes with Backspace and types the right letters. maxTypos (default 5) is the upper limit; with maxTypos 1 the
+//     text gets exactly one;
 //   - at the end the focused box is read back; if it does not hold the exact text (a typo that was not removed, a dropped key, an editor that
 //     changed something) the box is emptied and the full text is inserted at once, so a wrong prompt is never sent.
-// typeText(page, text, { typos: true|false, maxTypos: 3, verify: true|false, log: true|false })
+// typeText(page, text, { typos: true|false, maxTypos: 5, verify: true|false, log: true|false })
 // Needs only page.keyboard (Playwright). Throws only when the page is gone.
 const rand = (a, b) => a + Math.random() * (b - a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -39,20 +40,20 @@ async function typeText(page, text, opts) {
   const s = String(text);
   const kb = page.keyboard;
   const st = { base: rand(85, 150), tempo: 1, burst: 0, mult: 1 };
-  const maxTypos = o.typos === false ? 0 : (Number.isFinite(o.maxTypos) ? o.maxTypos : 3);
+  const maxTypos = o.typos === false ? 0 : (Number.isFinite(o.maxTypos) ? o.maxTypos : 5);
   let typos = 0, inWord = false, wordPos = 0, hesitateAt = -1, wordsSinceThink = 0, thinkAt = Math.round(rand(8, 20)), prev = "";
   const t0 = Date.now();
 
-  // How many typos this text gets (0-3, random) and where: chosen before typing starts.
+  // How many typos this text gets (0-5, random) and where: chosen before typing starts.
   const eligible = [];
   for (let k = 3; k < s.length; k++) if (/[a-z]/.test(s[k]) && NEAR[s[k]]) eligible.push(k);
   let target = 0;
   if (maxTypos > 0) {
     if (maxTypos === 1) target = 1;
-    else { const r = Math.random(); target = Math.min(maxTypos, r < 0.25 ? 0 : r < 0.55 ? 1 : r < 0.8 ? 2 : 3); }
+    else { const r = Math.random(); const n = r < 0.15 ? 0 : r < 0.35 ? 1 : r < 0.55 ? 2 : r < 0.75 ? 3 : r < 0.9 ? 4 : 5; target = Math.min(maxTypos, n); }
   }
   const typoAt = new Set();
-  for (let guard = 0; typoAt.size < Math.min(target, eligible.length) && guard < 200; guard++) typoAt.add(eligible[Math.floor(Math.random() * eligible.length)]);
+  for (let guard = 0; typoAt.size < Math.min(target, eligible.length) && guard < 400; guard++) typoAt.add(eligible[Math.floor(Math.random() * eligible.length)]);
 
   const delayFor = (p, ch) => {
     let d = st.base * st.tempo * st.mult * (1 + gauss() * 0.35);
