@@ -4,4 +4,4 @@ The package file stays identical, so the voice and image caches saved for it (na
 
 
 
-last requested: 2026-12-15 (sixth run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud) on the NEW Google account. Settings: direct engine (no ZAPI extension in the browser), human typing of every prompt, batches of 5 images, 45-90 s between images, 2-6 min pauses with human-like browsing and typed searches. New: Projects tab click fixed (button text is 'grid_viewProjects'), second tab try, mouse-click fallback for the start-page prompt box; same Flow tab kept between batches.
+last requested: 2026-12-15 (seventh run), re-run of the long landscape video (Hindi, London 1526 package, Flow Cloud) on the NEW Google account. Settings: direct engine (no ZAPI extension in the browser), human typing of every prompt, batches of 5 images, 45-90 s between images, 2-6 min pauses with human-like browsing and typed searches. New: the Flow agent side panel is closed before the settings step, so prompts go to the normal composer and the settings chip can be verified.
