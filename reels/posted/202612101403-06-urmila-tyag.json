@@ -9,5 +9,13 @@
   "package_file": "06-urmila-tyag.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:29:45Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "YouTube": "6b20f262a5cb3e7f61105e3e",
+    "Instagram": "6b20f265b81aed2a34683d78",
+    "Facebook": "6b20f267dc6fd2a39f46dcc8"
+  },
+  "posted_at": "2026-12-15T07:55:11Z",
+  "errors": [],
+  "warnings": []
 }
