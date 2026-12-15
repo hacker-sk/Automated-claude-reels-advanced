@@ -3,7 +3,10 @@
 // every batch, batches with pauses, background save + Google Drive upload, internet watch, random-site browsing in every wait), started on
 // the VM instead of the home laptop. run_long_laptop.js itself is not touched: only its timing values are changed IN MEMORY.
 //
-// Used only when the package says image_mode "cloud" (the default) - see .github/workflows/long_landscape.yml, job flow_cloud.
+// Used when the package says image_mode "cloud" (the default) - see .github/workflows/long_landscape.yml, job flow_cloud - AND, since
+// 2026-12-15, by the LAPTOP job of the same workflow (job flow, image_mode "laptop"), so the home laptop makes its images exactly the way
+// Flow Cloud does: the laptop job sets FLOW_ENGINE=direct and FLOW_NO_EXT=1 (ensure_browser.js then starts the real Chrome without extensions)
+// and starts this file instead of run_long_laptop.js. Every setting below therefore applies to both places; change it here once.
 //
 // IMAGE ENGINE (2026-12-14): image_engine.txt (one word) or the variable FLOW_ENGINE picks how the images are made on the VM:
 //   direct     every prompt is typed into Flow's own prompt box by run_flow_direct.js. The ZAPI extension is NOT in the browser at all:
@@ -12,17 +15,18 @@
 //              mixed / paste are still possible) and the wait for one image is 7 minutes (typing takes time), FLOW_PROMPT_WAIT_SECONDS.
 //   extension  (anything else / missing) the old way: run_flow_patched_long.js drives the ZAPI FLOW extension.
 //
-// Differences to the laptop (all fixed here, nothing in the workflow or the repository variables changes them):
+// Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
 //   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
 //     makes whatever is left, e.g. 2), not 26;
-//   - the "random delay" between two images of a batch is 45 to 90 seconds (2026-12-14, was 5-15 s; the laptop uses 5-15). Speed does not
+//   - the "random delay" between two images of a batch is 45 to 90 seconds (2026-12-14, was 5-15 s; the laptop used 5-15). Speed does not
 //     matter for this video, finishing all images does. (Extension engine: the browser stays on the Flow tab during these delays, because the
 //     extension works on the active tab. Direct engine: waits of a minute or more are spent browsing in a temporary tab.)
 //   - a random pause of 2 to 6 minutes between batches, not 1.5 to 2.5. The pause is spent browsing random sites like a person (pause_browse.js
 //     attaches to the live browser on port 9333: it reads the screen, scrolls long and short, hovers and clicks real titles / buttons, types a
 //     search into a site's search box with the same human typing, then closes its temporary tab and brings the Flow tab back);
-//   - the browser is Playwright's Chromium (with the ZAPI extension loaded from its folder only in the extension engine) (FLOW_BROWSER=chromium,
-//     set by the workflow), started by ensure_browser.js under xvfb, because the VM has no hand-installed Chrome.
+//   - on the VM the browser is Playwright's Chromium (with the ZAPI extension loaded from its folder only in the extension engine)
+//     (FLOW_BROWSER=chromium, set by the workflow), started by ensure_browser.js under xvfb, because the VM has no hand-installed Chrome.
+//     On the laptop it is the real signed-in Chrome (hidden window), started by ensure_browser.js without extensions (FLOW_NO_EXT=1).
 // Everything else is as on the laptop: ALL batches of a pass use the same Flow session and the same Flow tab (no reload between batches); Flow
 // is reloaded only after the 5 in-session "unusual activity" retries are used up, and then the workflow's pass 2 starts a fresh browser.
 const fs = require("fs");
@@ -39,6 +43,7 @@ const ENGINE = (() => {
   try { return fs.readFileSync(path.join(ROOT, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
 })();
 const DIRECT = ENGINE === "direct";
+const WHERE = process.env.FLOW_NO_EXT === "1" ? "on the home LAPTOP" : "on the VM";
 if (DIRECT) {
   process.env.FLOW_ENGINE = "direct";
   if (!process.env.FLOW_TYPE_MODE) process.env.FLOW_TYPE_MODE = "type";                 // type every prompt key by key (human_type.js)
@@ -63,7 +68,7 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
-console.log("run_long_cloud.js: laptop engine on the VM (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)"));
+console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)"));
 
 const m = new Module(FILE, module);
 m.filename = FILE;

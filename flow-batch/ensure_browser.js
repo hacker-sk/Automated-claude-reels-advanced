@@ -11,7 +11,10 @@
 // browser is Playwright's Chromium (Flow Cloud), the browser is started WITHOUT the ZAPI FLOW extension (--disable-extensions, no
 // --load-extension), because the images are then made by typing into Flow's own prompt box (run_flow_direct.js) and an extension that is not
 // used must not be in the browser at all. A browser that was already open is checked: if it runs an extension, this script stops.
-// The laptop job (real Chrome) is not affected.
+// FLOW LAPTOP (2026-12-15): the long landscape LAPTOP job (long_landscape.yml, job flow) does the same in the real Chrome: it sets
+// FLOW_ENGINE=direct and FLOW_NO_EXT=1, so Chrome is started with --disable-extensions although ZAPI FLOW stays installed in its profile
+// (the extension check below is skipped then). Flow Batch Images and the Shorts laptop job do NOT set FLOW_NO_EXT, so they keep the
+// extension exactly as before, and the next start of the browser by one of them brings the extension back.
 //
 // BACKGROUND MODE (FLOW_WINDOW, workflow input "window_mode", default hidden):
 //   hidden  : the real Chrome is (re)started with its window placed far outside every monitor, so you never see it and can use the laptop
@@ -57,7 +60,9 @@ const ENGINE = (() => {
   if (e) return e;
   try { return fs.readFileSync(path.join(__dirname, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
 })();
-const NO_EXT = ENGINE === "direct" && !CHROME; // Flow Cloud (Playwright Chromium) only; the laptop's real Chrome keeps its extension
+// Flow Cloud (Playwright Chromium): always without the extension in direct mode. Real Chrome (laptop): only when the job asks for it with
+// FLOW_NO_EXT=1 (long landscape laptop job); every other laptop workflow keeps its extension.
+const NO_EXT = ENGINE === "direct" && (!CHROME || process.env.FLOW_NO_EXT === "1");
 const OFF = -12000; // far outside every monitor (not -32000: Windows uses that position for minimized windows)
 const BG_FLAGS = [
   "--disable-features=CalculateNativeWinOcclusion",
@@ -229,7 +234,7 @@ async function moveOffscreen(ctx) {
     }
   }
 
-  if (CHROME) {
+  if (CHROME && !NO_EXT) {
     if (!(await extensionInstalled(ctx, CHROME_EXT_ID))) {
       throw new Error("The ZAPI FLOW extension is not installed in this Chrome profile (" + PROFILE + "). Run the 'Flow Manual Login' workflow: it opens the Chrome Web Store page and waits while you click 'Add to Chrome'.");
     }
