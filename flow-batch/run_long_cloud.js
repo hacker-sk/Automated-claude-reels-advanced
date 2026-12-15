@@ -15,6 +15,11 @@
 //              mixed / paste are still possible) and the wait for one image is 7 minutes (typing takes time), FLOW_PROMPT_WAIT_SECONDS.
 //   extension  (anything else / missing) the old way: run_flow_patched_long.js drives the ZAPI FLOW extension.
 //
+// CAMOUFOX (2026-12-15): FLOW_BROWSER=camoufox (set by the flow_cloud job) makes every batch run in Camoufox (stealth Firefox) instead of
+// Chromium. Camoufox has no CDP, so there is no shared browser on port 9333: each batch process starts its own Camoufox with a saved profile
+// (flow-batch/camoufox-profile) and the cookies of session/cookies.json (see camoufox_session.js, which replaces use_profile_session.js
+// for the batches). Direct engine only (the ZAPI extension is a Chrome extension).
+//
 // Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
 //   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
 //     makes whatever is left, e.g. 2), not 26;
@@ -43,7 +48,12 @@ const ENGINE = (() => {
   try { return fs.readFileSync(path.join(ROOT, "image_engine.txt"), "utf8").trim().toLowerCase(); } catch (x) { return ""; }
 })();
 const DIRECT = ENGINE === "direct";
+const CAMOUFOX = String(process.env.FLOW_BROWSER || "").trim().toLowerCase() === "camoufox";
 const WHERE = process.env.FLOW_NO_EXT === "1" ? "on the home LAPTOP" : "on the VM";
+if (CAMOUFOX && !DIRECT) {
+  console.error("::error::run_long_cloud.js: FLOW_BROWSER=camoufox needs the direct image engine (FLOW_ENGINE=direct or image_engine.txt = direct): the ZAPI extension cannot run in Firefox.");
+  process.exit(1);
+}
 if (DIRECT) {
   process.env.FLOW_ENGINE = "direct";
   if (!process.env.FLOW_TYPE_MODE) process.env.FLOW_TYPE_MODE = "type";                 // type every prompt key by key (human_type.js)
@@ -68,7 +78,19 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
-console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)"));
+// Camoufox: the batch preload use_profile_session.js (attaches to Chromium over CDP) becomes camoufox_session.js (starts Camoufox itself).
+// Every occurrence is replaced (the spawn line may exist more than once); at least one must exist.
+if (CAMOUFOX) {
+  const A = '"./use_profile_session.js"';
+  const n = src.split(A).length - 1;
+  if (n < 1) {
+    console.error("::error::run_long_cloud.js: camoufox swap found " + A + " " + n + " times in run_long_laptop.js (expected 1 or more) - stopping. run_long_laptop.js changed; this wrapper needs an update.");
+    process.exit(1);
+  }
+  src = src.split(A).join('"./camoufox_session.js"');
+  console.log("run_long_cloud.js: CAMOUFOX browser - " + n + " batch preload(s) use_profile_session.js -> camoufox_session.js");
+}
+console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)") + " | browser: " + (CAMOUFOX ? "CAMOUFOX (Firefox)" : "Chromium/Chrome"));
 
 const m = new Module(FILE, module);
 m.filename = FILE;
