@@ -44,7 +44,8 @@ name: Long Landscape Video
 #               Variables (en): LONG_GEMINI_VOICE (default Puck), LONG_GEMINI_STYLE (default: the reel-narrator style).
 #               Variables (hi): LONG_HI_GEMINI_VOICE (default Iapetus), LONG_HI_GEMINI_STYLE (default: the Shorts Hindi style).
 #               A voice_style written in the package wins for that video. Shorts are not affected.
-#   flow_cloud: Flow Cloud (GitHub VM, Playwright Chromium + the ZAPI extension under xvfb). Runs only in mode "cloud". Pass 1 up to 205 min,
+#   flow_cloud: Flow Cloud (GitHub VM, CAMOUFOX (stealth Firefox) under xvfb, direct engine; the Chromium + ZAPI extension setup was replaced
+#               on the branch camoufox-flow-cloud, progress: flow-batch/CAMOUFOX_PROGRESS.md). Runs only in mode "cloud". Pass 1 up to 205 min,
 #               pass 2 (fresh browser, only what is missing) up to 115 min more (2026-12-15: was 190 + 110; the job limit of GitHub-hosted runners
 #               is 360 min, so this is about all that fits). After the run the images go to Google Drive and the copy is
 #               CHECKED with rclone; without a verified Drive copy they are also uploaded as the "long-images" artifact (make uses that).
@@ -255,10 +256,12 @@ jobs:
           retention-days: 3
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # FLOW CLOUD: Google Flow in Playwright Chromium on a GITHUB VM (ubuntu, xvfb). Runs only when the package says image_mode "cloud" (default).
-  # Same engine as the laptop (run_long_laptop.js through run_long_cloud.js): one live browser, one Flow tab for every batch. Batches of 20,
-  # random 2-6 min pause with random-site browsing. Login: the 'Flow Cloud Login Refresh' workflow (cache flow-cloud-session-*).
-  # Images: Google Drive <DRIVE_FOLDER or FlowBatch>/long-<package id>, the same folder the laptop job uses.
+  # FLOW CLOUD: Google Flow in CAMOUFOX (stealth Firefox) on a GITHUB VM (ubuntu, xvfb). Runs only when the package says image_mode "cloud"
+  # (default). Same engine as the laptop (run_long_laptop.js through run_long_cloud.js, direct engine). FLOW_BROWSER=camoufox makes
+  # run_long_cloud.js swap use_profile_session.js for camoufox_session.js: each batch child starts its OWN Camoufox (no shared CDP browser,
+  # so ensure_browser.js is NOT run here). Login: the 'Flow Cloud Login Refresh' workflow (cache flow-cloud-session-*, cookies.json is
+  # injected into Camoufox and saved back). Images: Google Drive <DRIVE_FOLDER or FlowBatch>/long-<package id>, same folder as the laptop job.
+  # To go back to Chromium: set FLOW_BROWSER: chromium and put "node ensure_browser.js &&" back before node run_long_cloud.js.
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow_cloud:
     needs: prepare
@@ -276,26 +279,24 @@ jobs:
         with:
           node-version: 20
 
-      - name: Download ZAPI Flow extension
-        run: |
-          EXT_ID=debadkiomlbdambamdpdlgdkgnedcjil
-          DEST=flow-batch/extension/zapi-flow
-          if [ ! -f "$DEST/manifest.json" ]; then
-            mkdir -p "$DEST"
-            curl -fsSL -o /tmp/zapi.crx "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=126.0&acceptformat=crx2,crx3&x=id%3D${EXT_ID}%26uc"
-            unzip -o -q /tmp/zapi.crx -d "$DEST" || test -f "$DEST/manifest.json"
-          fi
-          rm -rf "$DEST/_metadata"
-          grep -m1 '"version"' "$DEST/manifest.json"
+      - name: Cache the Camoufox browser download
+        uses: actions/cache@v4
+        with:
+          path: flow-batch/home/.cache/camoufox
+          key: camoufox-browser-v1
 
-      - name: Install Flow dependencies
+      - name: Install Flow dependencies and Camoufox
         working-directory: flow-batch
+        env:
+          # Same private HOME as the pass steps, so the Camoufox download lands where the run looks for it.
+          HOME: ${{ github.workspace }}/flow-batch/home
         run: |
+          mkdir -p "$HOME"
           npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          npm install --no-save --no-audit --no-fund camoufox-js
+          sudo -E env "PATH=$PATH" npx playwright install-deps firefox
+          npx camoufox-js fetch
           sudo apt-get install -y xvfb
-          # ubuntu 24.04 blocks the browser sandbox for normal users; ensure_browser.js starts the browser itself, so allow it here.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Get rclone for the Google Drive hand-off
         run: |
@@ -324,23 +325,8 @@ jobs:
           fi
           echo "Saved Flow Cloud session found"
 
-      - name: Restore saved Flow Cloud browser history
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            flow-batch/profile/Default/History
-            flow-batch/profile/Default/History-journal
-            flow-batch/profile/Default/Favicons
-            flow-batch/profile/Default/Top Sites
-            flow-batch/profile/Default/Shortcuts
-            flow-batch/profile/Default/Visited Links
-          key: flow-cloud-history-${{ github.run_id }}
-          restore-keys: |
-            flow-cloud-history-
-            flow-history-
-
-      - name: Make sure the browser profile folder exists
-        run: mkdir -p flow-batch/profile/Default flow-batch/home
+      - name: Make sure the working folders exist
+        run: mkdir -p flow-batch/home flow-batch/camoufox-profile
 
       - name: Get the prompts
         uses: actions/download-artifact@v4
@@ -360,13 +346,15 @@ jobs:
         # The same package gets its Drive images back whichever mode made them, so only the missing ones are made.
         run: node drive_restore.js "${{ steps.sub.outputs.name }}" long_images "${{ needs.prepare.outputs.vid }}"
 
-      - name: Flow Cloud images, pass 1 (batches of 20 with pauses, one browser, one Flow tab)
+      - name: Flow Cloud images, pass 1 (Camoufox, batches with pauses)
         id: pass1
         continue-on-error: true
         timeout-minutes: 215
         working-directory: flow-batch
         env:
-          FLOW_BROWSER: chromium
+          FLOW_BROWSER: camoufox
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
           FLOW_WINDOW: visible
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
@@ -381,11 +369,11 @@ jobs:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
           LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
-          # Private empty home folder for this step (same as the laptop job).
+          # Private empty home folder for this step (same as the laptop job). The Camoufox download lives in it too.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        # The browser lives and dies with this display: ensure_browser.js and the run must be in the SAME xvfb-run.
-        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_long_cloud.js"
+        # Camoufox is started by each batch itself (camoufox_session.js); it needs the xvfb display, so the run stays inside xvfb-run.
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node run_long_cloud.js"
 
       - name: Flow Cloud images, pass 2 (fresh browser, only what is still missing)
         id: pass2
@@ -394,7 +382,9 @@ jobs:
         timeout-minutes: 125
         working-directory: flow-batch
         env:
-          FLOW_BROWSER: chromium
+          FLOW_BROWSER: camoufox
+          FLOW_ENGINE: direct
+          FLOW_NO_EXT: "1"
           FLOW_WINDOW: visible
           FLOW_ASPECT: landscape
           FLOW_MODEL: Nano Banana Lite
@@ -410,7 +400,7 @@ jobs:
           LONG_DRIVE_SUB: ${{ steps.sub.outputs.name }}
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_long_cloud.js"
+        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node run_long_cloud.js"
 
       - name: Save refreshed Flow Cloud session
         if: always() && hashFiles('flow-batch/session/cookies.json') != ''
@@ -418,20 +408,6 @@ jobs:
         with:
           path: flow-batch/session
           key: flow-cloud-session-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Save Flow Cloud browser history
-        if: always() && hashFiles('flow-batch/profile/Default/History') != ''
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            flow-batch/profile/Default/History
-            flow-batch/profile/Default/History-journal
-            flow-batch/profile/Default/Favicons
-            flow-batch/profile/Default/Top Sites
-            flow-batch/profile/Default/Shortcuts
-            flow-batch/profile/Default/Visited Links
-          key: flow-cloud-history-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the images to Google Drive (and check the copy)
         id: drive
