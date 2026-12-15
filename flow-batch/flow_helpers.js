@@ -208,6 +208,27 @@ async function turnAgentOff(pg, note) {
   }
 }
 
+// REDESIGNED FLOW (new Google account, Dec 15): the agent is a SIDE PANEL on the right ("Untitled session", "Hi <name> What would you like to
+// create?", "Agent settings", "Open session history") with its own prompt box, and the normal composer with the settings chip
+// (model / ratio / count) is NOT on the page while that panel is open. Prompts typed then go to the AGENT: it answers with a chat message
+// ("Using your default model Nano Banana 3 and default count setting of 2x, I'll generate 2 images ..."), is slow (150-210 s per prompt,
+// 10-minute timeouts) and often ends in "Something went wrong". The panel is closed with its "Close" button (icon right_panel_close),
+// which brings the normal composer back. A panel that is already closed has no such button, so nothing is pressed then.
+// Never throws. Returns true when the close button was pressed.
+async function closeAgentPanel(pg, note) {
+  try {
+    const btn = pg.locator('button:has-text("right_panel_close"),[role="button"]:has-text("right_panel_close")').locator("visible=true").first();
+    if (!(await btn.count().catch(() => 0))) return false;
+    await btn.click({ timeout: 3000 });
+    note("Flow agent side panel was open (prompts would go to the agent) - pressed its Close button");
+    await pg.waitForTimeout(2500);
+    return true;
+  } catch (e) {
+    note("Flow agent side panel close failed: " + String(e && e.message).split("\n")[0].slice(0, 160));
+    return false;
+  }
+}
+
 // Sets Agent off, model, aspect ratio and image count, then CHECKS the composer chip. Never throws.
 // want = { agent, model, aspect, count }. Result.verdict: "ok" | "wrong" (chip shows other values) | "unknown" (chip unreadable).
 // Settings are only "verified" when a readable chip shows the wanted model, ratio and count; anything unreadable is "unknown".
@@ -224,6 +245,14 @@ async function applyFlowSettings(pg, want, debugDir) {
 
     await closePopover(pg);
     res.chipBefore = await chipText(pg);
+    // The text found may not be the chip at all (in the agent side panel the search can hit the agent's own chat message). A readable chip
+    // shows the ratio icon and the count. Without one, first close the agent side panel, which brings the normal composer back.
+    if (!chipReadable(res.chipBefore) && want.agent === "off") {
+      if (await closeAgentPanel(pg, note)) {
+        res.chipBefore = await chipText(pg);
+        if (chipReadable(res.chipBefore)) note("agent side panel closed, the settings chip is back");
+      }
+    }
     if (!res.chipBefore) {
       // A pop-up that covers the page hides the chip from the page's accessibility tree. Record the page, click such pop-ups away, look again.
       note("composer settings chip not found - checking for a pop-up that covers the page");
