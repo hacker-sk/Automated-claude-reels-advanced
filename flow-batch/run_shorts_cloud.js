@@ -23,7 +23,10 @@
 //   2. typing is slow (about 0.16 s per character): the batch time limit is raised to what the longest batch needs, worked out from the real
 //      prompts, and a line in the log says how long the whole run is expected to take against the time budget;
 //   3. the time limit of a batch never goes past the time that is left of the step budget (the step would be killed and the batch pictures lost);
-//   4. direct_wait_fix.js (preload): the wait for an image starts when the prompt is sent, not when typing starts.
+//   4. direct_wait_fix.js (preload): the wait for an image starts when the prompt is sent, not when typing starts;
+//   5. two batches in a row that end with an error exit code and no picture (lost login, wrong Flow settings, prompt box not found: the same
+//      error would repeat in every batch, each with its pause) stop the batches; the pictures made so far are kept and the other image providers
+//      make the rest.
 // Started like the long job does: inside one xvfb display, after ensure_browser.js (the signed-in Playwright Chromium on port 9333, no extension):
 //   xvfb-run -a bash -c "node ensure_browser.js && node run_shorts_cloud.js"
 const fs = require("fs");
@@ -109,7 +112,9 @@ const CHANGES = [
   // the direct script has its own time budget per batch (FLOW_MAX_WAIT_MIN, default 90): give it the batch limit of the runner
   { name: "batch time budget", from: "FLOW_STEP_LIMIT_MIN: String(limit),", to: "FLOW_STEP_LIMIT_MIN: String(limit),\n      FLOW_MAX_WAIT_MIN: String(limit)," },
   // guard 3: a batch never gets more time than the step budget has left (minus 8 minutes: the runner stops a batch 6 minutes after its limit)
-  { name: "batch limit fits the time left", from: "const limit = ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN;", to: "const limit = Math.max(8, Math.min(ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 8));" }
+  { name: "batch limit fits the time left", from: "const limit = ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN;", to: "const limit = Math.max(8, Math.min(ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 8));" },
+  // guard 5: the same error in every batch (lost login, wrong settings, prompt box not found) must not repeat for the whole step
+  { name: "stop after 2 failed batches in a row", from: "if (r.abort) { abortReason = r.abort; break; }", to: "if (r.abort) { abortReason = r.abort; break; }\n    if (got === 0 && r.code && !r.timedOut && !blocked) { globalThis.__cloudFails = (globalThis.__cloudFails || 0) + 1; if (globalThis.__cloudFails >= 2) { console.log('::warning::run_shorts_cloud.js: 2 batches in a row ended with exit code ' + r.code + ' and made nothing (login, Flow settings or prompt box, see the batch log above) - stopping the batches, the other image providers make the rest.'); break; } } else { globalThis.__cloudFails = 0; }" }
 ];
 for (const c of CHANGES) {
   const n = src.split(c.from).length - 1;
