@@ -13,6 +13,13 @@
 //     person, pause_browse.js), "unusual activity" retries inside the session as before;
 //   - the pictures of every batch are kept in shorts_keep/ and put into downloads/final/scene_NN.* when the run ends (finalize), the same
 //     files the "make" job already takes.
+// BROWSER (2026-12-16): FLOW_BROWSER=camoufox (the default of the workflow, package key flow_cloud.browser) runs the batches in CAMOUFOX (stealth
+// Firefox) exactly like the long landscape video does (run_long_cloud.js): this file starts camoufox_host.js, ONE process that owns ONE Camoufox
+// browser for the whole run, and every batch / every pause between batches is sent to it (node camoufox_host.js batch / pause <seconds>). With the
+// phone's Tailscale exit node (FLOW_PROXY, set by phone_exit.sh) only that browser goes through the phone's IP, and the host checks before every
+// batch that the phone still answers. FLOW_BROWSER=chromium (package flow_cloud.browser "chromium") keeps the old Playwright Chromium way
+// (ensure_browser.js, port 9333). Camoufox needs the direct engine. direct_wait_fix.js is a Chromium-batch preload and is not loaded inside the
+// host (the long video does not use it in Camoufox either), so the wait for one image is 9 minutes instead of 7 (it also covers the typing).
 // Every value can be changed by the package (key flow_cloud, read by the workflow step "Flow settings from the package") or by repository
 // variables; this file only supplies the defaults when the workflow passes nothing:
 //   SHORTS_CHUNK 5 | SHORTS_PAUSE_MIN 2 | SHORTS_PAUSE_MAX 6 | FLOW_DELAY_MIN 45 | FLOW_DELAY_MAX 90 | FLOW_TYPE_MODE type |
@@ -27,10 +34,12 @@
 //   5. two batches in a row that end with an error exit code and no picture (lost login, wrong Flow settings, prompt box not found: the same
 //      error would repeat in every batch, each with its pause) stop the batches; the pictures made so far are kept and the other image providers
 //      make the rest.
-// Started like the long job does: inside one xvfb display, after ensure_browser.js (the signed-in Playwright Chromium on port 9333, no extension):
-//   xvfb-run -a bash -c "node ensure_browser.js && node run_shorts_cloud.js"
+// Started like the long job does:
+//   Chromium:  xvfb-run -a bash -c "node ensure_browser.js && node run_shorts_cloud.js"   (the signed-in Playwright Chromium on port 9333, no extension)
+//   Camoufox:  xvfb-run -a bash -c "node run_shorts_cloud.js"                              (no ensure_browser.js: the host starts the browser)
 const fs = require("fs");
 const path = require("path");
+const cp = require("child_process");
 const Module = require("module");
 
 const ROOT = __dirname;
@@ -38,9 +47,10 @@ const FILE = path.join(ROOT, "run_shorts_laptop.js");
 let src = fs.readFileSync(FILE, "utf8").replace(/\r\n/g, "\n").replace(/^#!.*\n/, "");
 
 const dflt = (k, v) => { if (!String(process.env[k] || "").trim()) process.env[k] = String(v); };
+const CAMOUFOX = String(process.env.FLOW_BROWSER || "").trim().toLowerCase() === "camoufox";
 process.env.FLOW_ENGINE = "direct";
 dflt("FLOW_TYPE_MODE", "type");               // type every prompt key by key (human_type.js)
-dflt("FLOW_PROMPT_WAIT_SECONDS", "420");      // the wait for one image (counted from the send, see direct_wait_fix.js)
+dflt("FLOW_PROMPT_WAIT_SECONDS", CAMOUFOX ? "540" : "420");      // the wait for one image (Chromium: counted from the send, see direct_wait_fix.js; Camoufox: also covers the typing)
 dflt("FLOW_DELAY_MIN", "45");
 dflt("FLOW_DELAY_MAX", "90");
 dflt("SHORTS_CHUNK", "5");
@@ -124,9 +134,62 @@ for (const c of CHANGES) {
   }
   src = src.replace(c.from, () => c.to);
 }
+
+// ---- Camoufox (FLOW_BROWSER=camoufox): the same shared-browser engine as the long landscape video (run_long_cloud.js + camoufox_host.js) ----
+// Starts camoufox_host.js and waits (synchronously: the code below runs spawn-based batches) until its browser is up.
+function startCamoufoxHost() {
+  const stateFile = path.join(ROOT, "long_debug", "camoufox_host.json");
+  const failFile = path.join(ROOT, "long_debug", "camoufox_host.failed");
+  try { fs.mkdirSync(path.dirname(stateFile), { recursive: true }); fs.rmSync(stateFile, { force: true }); fs.rmSync(failFile, { force: true }); } catch (e) {}
+  const host = cp.spawn(process.execPath, ["camoufox_host.js"], { cwd: ROOT, stdio: "inherit", env: process.env });
+  host.unref();
+  const sleepMs = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) {} };
+  const end = Date.now() + 180000;
+  while (!fs.existsSync(stateFile)) {
+    if (fs.existsSync(failFile)) {
+      console.error("::error::run_shorts_cloud.js: the Camoufox host could not start the browser: " + (() => { try { return fs.readFileSync(failFile, "utf8"); } catch (e) { return ""; } })());
+      try { host.kill(); } catch (e) {}
+      process.exit(1);
+    }
+    if (Date.now() > end) {
+      console.error("::error::run_shorts_cloud.js: the Camoufox host was not ready after 180 s.");
+      try { host.kill(); } catch (e) {}
+      process.exit(1);
+    }
+    sleepMs(500);
+  }
+  // end of the run: the host saves the Google cookies, closes the browser and ends (synchronous, so the step does not end before that)
+  process.on("exit", () => {
+    try { cp.spawnSync(process.execPath, ["camoufox_host.js", "stop"], { cwd: ROOT, stdio: "inherit", env: process.env, timeout: 90000 }); } catch (e) {}
+    try { host.kill(); } catch (e) {}
+  });
+}
+
+if (CAMOUFOX) {
+  // The batch command becomes  node camoufox_host.js batch  (the host runs run_flow_direct.js inside the one shared browser).
+  const A = '["-r", "./use_profile_session.js", "-r", "./flow_tab_keep.js", "-r", "./human_type_preload.js", "-r", "./direct_wait_fix.js", "run_flow_direct.js"]';
+  const n = src.split(A).length - 1;
+  if (n !== 1) {
+    console.error("::error::run_shorts_cloud.js: camoufox batch command found " + n + " time(s) in run_shorts_laptop.js (expected 1) - stopping. run_shorts_laptop.js changed; this wrapper needs an update.");
+    process.exit(1);
+  }
+  src = src.replace(A, () => '["camoufox_host.js", "batch"]');
+  // The pause between batches: pause_browse.js would attach over CDP (port 9333), which Firefox does not have, so the host browses in its own browser.
+  // Not found = only a warning: the pauses are then plain waits.
+  const P = '["pause_browse.js", String(seconds)]';
+  const np = src.split(P).length - 1;
+  if (np === 1) {
+    src = src.replace(P, () => '["camoufox_host.js", "pause", String(seconds)]');
+    console.log("run_shorts_cloud.js: pauses between batches browse inside the Camoufox host (camoufox_host.js pause)");
+  } else {
+    console.log("::warning::run_shorts_cloud.js: the pause command was found " + np + " time(s) in run_shorts_laptop.js (expected 1) - the pauses between batches will be plain waits (no browsing). run_shorts_laptop.js changed; this wrapper needs an update.");
+  }
+  startCamoufoxHost();
+  console.log("run_shorts_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch is sent to the host" + (String(process.env.FLOW_PROXY || "").trim() ? " | browser traffic goes through the phone (FLOW_PROXY set)" : " | no FLOW_PROXY: the browser uses the VM network"));
+}
 console.log("run_shorts_cloud.js: Shorts batches on Flow Cloud with the DIRECT engine (typed prompts, no ZAPI extension; batches of " + process.env.SHORTS_CHUNK +
   ", " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s between pictures, " + process.env.SHORTS_PAUSE_MIN + "-" + process.env.SHORTS_PAUSE_MAX +
-  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", same Flow tab for every batch)");
+  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", same Flow tab for every batch, browser " + (CAMOUFOX ? "CAMOUFOX" : "Chromium") + ")");
 
 const m = new Module(FILE, module);
 m.filename = FILE;
