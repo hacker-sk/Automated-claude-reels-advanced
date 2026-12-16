@@ -2,9 +2,14 @@
 //
 // Camoufox is Firefox, so there is no CDP (no connectOverCDP, no newCDPSession, no port 9333). This file replaces chromium.launchPersistentContext
 // with a Camoufox launch (playwright's firefox.launchPersistentContext + camoufox-js launchOptions) and removes every Chromium-only option
-// (args, channel, ignoreDefaultArgs, clipboard permissions, ...), because Firefox refuses them. The profile folder is flow-batch/camoufox-profile;
-// the Google cookies of session/cookies.json are put in when the profile holds no Google login; the newest Google cookies are written back to
-// session/cookies.json when the context closes.
+// (args, channel, ignoreDefaultArgs, clipboard permissions, ...), because Firefox refuses them.
+//
+// SESSION CARRIED FROM RUN TO RUN (everything lives inside flow-batch/session, the folder the workflows already cache):
+//   - session/camoufox-profile  the whole browser profile (cookies, localStorage, IndexedDB, ...), cache folders trimmed away
+//   - session/camoufox-config.json  the browser fingerprint (camoufox_fp.js), so every run and the login job are the SAME device
+//   - session/cookies.json  ALL cookies of the browser (Google, YouTube, ...), a backup that is put in when the profile holds no Google login
+// The cookies are written again every 90 s while the browser runs and when it closes, so a cancelled or timed-out job still keeps the newest ones.
+// A signed-out state never overwrites a saved login.
 //
 // TWO WAYS IT IS USED:
 //   1. camoufox_host.js (default of run_long_cloud.js, CAMOUFOX_SHARED=1): the host requires this file ONCE and launches the one browser of the
@@ -14,6 +19,7 @@
 // Env: CAMOUFOX_HEADLESS = true | false | virtual (default: false when DISPLAY is set - the job runs under xvfb - else "virtual")
 //      CAMOUFOX_HUMANIZE = 1 -> Camoufox's own human-like mouse movement (default off: human.js already moves the mouse)
 //      CAMOUFOX_OS = windows | macos | linux (default: Camoufox picks)   CAMOUFOX_PROFILE = profile folder override
+//      CAMOUFOX_KEEP_FINGERPRINT = 0 -> a new random fingerprint at every launch (default 1: keep it)
 //      FLOW_PROXY = proxy for the browser (set by phone_exit.sh: the phone's Tailscale exit node)
 //      CAMOUFOX_TZ = IANA timezone for the browser, e.g. Asia/Kolkata (set by phone_exit.sh from the phone's location, so the browser clock matches
 //                    the phone's IP; without it the browser keeps the VM's UTC). If Camoufox refuses it, the browser starts without it.
@@ -22,10 +28,12 @@ const path = require("path");
 
 if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
   const { chromium, firefox } = require("playwright");
+  const { applyFingerprint } = require("./camoufox_fp");
   const SESS_FILE = path.join(__dirname, "session", "cookies.json");
-  const PROFILE = process.env.CAMOUFOX_PROFILE || path.join(__dirname, "camoufox-profile");
+  const PROFILE = process.env.CAMOUFOX_PROFILE || path.join(__dirname, "session", "camoufox-profile");
   const DL_DIR = path.join(__dirname, "downloads");
   const isGoogle = (c) => /google\./.test((c && c.domain) || "");
+  const hasLogin = (list) => list.some((c) => isGoogle(c) && (c.name === "SID" || c.name === "__Secure-1PSID"));
   const short = (e) => String((e && e.message) || e).slice(0, 140);
 
   function savedCookies() {
@@ -50,18 +58,28 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
     return out;
   }
 
-  // Writes the newest Google cookies of the browser to session/cookies.json (the saved login). Never throws.
+  let warnedSignedOut = false;
+  // Writes the newest cookies of the browser to session/cookies.json (the saved login). Only while the browser holds a Google login. Never throws.
   async function saveGoogleCookies(ctx) {
     try {
-      const fresh = (await ctx.cookies()).filter(isGoogle);
-      if (fresh.length) {
-        fs.mkdirSync(path.dirname(SESS_FILE), { recursive: true });
-        fs.writeFileSync(SESS_FILE, JSON.stringify(fresh));
-        console.log("Camoufox: saved " + fresh.length + " Google cookies to session/cookies.json");
+      const all = await ctx.cookies();
+      if (!hasLogin(all)) {
+        if (!warnedSignedOut) { warnedSignedOut = true; console.log("::warning::Camoufox: the browser holds no Google login right now - the saved cookies are left as they are"); }
+        return;
       }
+      fs.mkdirSync(path.dirname(SESS_FILE), { recursive: true });
+      fs.writeFileSync(SESS_FILE + ".tmp", JSON.stringify(all));
+      fs.renameSync(SESS_FILE + ".tmp", SESS_FILE);
+      console.log("Camoufox: saved " + all.length + " cookies (" + all.filter(isGoogle).length + " Google) to session/cookies.json");
     } catch (e) { console.log("Camoufox: could not save the cookies:", short(e)); }
   }
-  module.exports = { saveGoogleCookies, PROFILE };
+
+  // Removes the lock files of an earlier run and the big cache folders, so the profile that goes into the session cache stays small and opens cleanly.
+  function trimProfile() {
+    const drop = ["cache2", "startupCache", "shader-cache", "thumbnails", "crashes", "minidumps", "datareporting", "saved-telemetry-pings", "sessionstore-backups", "lock", ".parentlock", "parent.lock", "sessionstore.jsonlz4"];
+    for (const n of drop) { try { fs.rmSync(path.join(PROFILE, n), { recursive: true, force: true }); } catch (e) {} }
+  }
+  module.exports = { saveGoogleCookies, PROFILE, trimProfile };
 
   // Only options Firefox accepts. Camoufox sets the user agent, locale details and screen itself, so those are not passed on.
   function firefoxContextOptions(o) {
@@ -101,10 +119,22 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
       catch (e) { console.log("::warning::Camoufox: the timezone " + tz + " was refused (" + short(e) + ") - the browser starts without it"); }
     }
     if (!lo) lo = await launchOptions(copts);
+    applyFingerprint(lo);
     if (process.env.FLOW_PROXY) lo.proxy = { server: process.env.FLOW_PROXY };
     fs.mkdirSync(PROFILE, { recursive: true });
     fs.mkdirSync(DL_DIR, { recursive: true });
-    const ctx = await firefox.launchPersistentContext(PROFILE, Object.assign({}, lo, firefoxContextOptions(o)));
+    trimProfile();
+    const full = Object.assign({}, lo, firefoxContextOptions(o));
+    let ctx;
+    try {
+      ctx = await firefox.launchPersistentContext(PROFILE, full);
+    } catch (e) {
+      // the carried profile may not open (another browser version, damaged files): start from an empty one, the cookies of session/cookies.json go in below
+      console.log("::warning::Camoufox: the saved profile did not open (" + short(e) + ") - starting with an empty profile");
+      try { fs.rmSync(PROFILE, { recursive: true, force: true }); } catch (e2) {}
+      fs.mkdirSync(PROFILE, { recursive: true });
+      ctx = await firefox.launchPersistentContext(PROFILE, full);
+    }
     console.log("Camoufox: started (headless=" + headless + "), profile " + PROFILE + " | Firefox has no CDP, so no extension and no port 9333" + (process.env.FLOW_PROXY ? " | traffic goes through the phone" : "") + (tzUsed ? " | browser timezone " + tzUsed : ""));
 
     try {
@@ -130,11 +160,18 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
 
     const realClose = ctx.close.bind(ctx);
     let closed = false;
+    // newest cookies every 90 s: a cancelled / timed-out job keeps them too
+    const timer = setInterval(() => { if (!closed) saveGoogleCookies(ctx); }, 90000);
+    if (timer.unref) timer.unref();
     ctx.close = async function (...a) {
       if (closed) return;
       closed = true;
+      clearInterval(timer);
       await saveGoogleCookies(ctx);
-      try { return await realClose(...a); } catch (e) {}
+      let r;
+      try { r = await realClose(...a); } catch (e) {}
+      trimProfile();
+      return r;
     };
     return ctx;
   };

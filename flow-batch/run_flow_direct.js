@@ -23,7 +23,8 @@
 //   - clicks go through human.js (curved path, detours, overshoot); idle mouse drifts while waiting
 //   - a prompt that failed ("have not been charged" / "failed to generate") or timed out is tried once more, after a delay
 //   - "We noticed some unusual activity": up to FLOW_BLOCK_RETRIES (default 5, max 5) retries INSIDE the session. The waits are random: 2-3 min for
-//     retries 1-2, 5-7 min for 3-5, spent browsing sites. Each retry reloads the Flow project, re-checks the settings, and sends the same prompt again.
+//     retries 1-2, 5-7 min for 3-5, spent browsing sites. A retry does NOT reload Flow: it waits on the SAME Flow page, removes the failed tile,
+//     re-checks the settings, and sends the same prompt again. Flow is only reloaded when a new pass / session starts.
 //   - when the internet is gone the run waits for it (DNS check) instead of counting that as a block
 //   - time budget FLOW_MAX_WAIT_MIN (set by run_long.js): no new prompt is started in the last 4 minutes
 //
@@ -78,7 +79,10 @@ const MODEL_CHECK = validateModel(WANT.model, cfg.allowedModels);
 if (!MODEL_CHECK.ok) throw new Error("Invalid model: " + MODEL_CHECK.reason);
 
 const BLOCK_RE = /noticed some unusual activity/i;
+const BLOCK_G = /noticed some unusual activity/gi;
 const FAIL_RE = /have not been charged|failed to generate/gi;
+// Without a reload the failed tile of an earlier block stays on the page, so a block is a NEW notice: the count must go up.
+const countBlock = (t) => (String(t || "").match(BLOCK_G) || []).length;
 
 const EVID = { mode: "direct", console: [], pageErrors: [], results: [] };
 function redact(s) { return String(s || "").replace(/[A-Za-z0-9_-]{40,}/g, "[redacted]").slice(0, 300); }
@@ -430,7 +434,7 @@ async function main() {
     st.attempts += 1;
     cur = { idx: i, cands: [], first: 0 };
     const pre = await bodyText();
-    if (BLOCK_RE.test(pre)) { st.ui_status = "blocked"; return "blocked"; }
+    let blockBefore = countBlock(pre); // notices already on the page (an earlier failed tile) do not count as a new block
     const failBefore = (pre.match(FAIL_RE) || []).length;
     const domBefore = new Set((await domImages()).map((x) => normUrl(x.src)));
     const t0 = Date.now();
@@ -458,7 +462,9 @@ async function main() {
       if (Date.now() - lastText > 3000) {
         lastText = Date.now();
         const t = await bodyText();
-        if (BLOCK_RE.test(t)) { res = "blocked"; break; }
+        const nb = countBlock(t);
+        if (nb < blockBefore) blockBefore = nb; // an old failed tile was removed from the page
+        if (nb > blockBefore) { res = "blocked"; break; }
         if (!c.cands.length && (t.match(FAIL_RE) || []).length > failBefore) { res = "failed"; break; }
       }
       // nothing through the network for 25 s: look at the gallery itself every 8 s (the image may be a blob / data image)
@@ -500,13 +506,27 @@ async function main() {
     await flow.waitForTimeout(ms);
   }
 
-  // Flow blocked the session: back off, reload the project in the SAME session, re-apply the settings and try the same prompt again.
+  // Removes the failed tile(s) Flow left behind (the delete_forever icon of a failed generation), so the next try starts from a clean page.
+  async function dismissFailedTiles() {
+    for (let k = 0; k < 5; k++) {
+      try {
+        const t = await bodyText();
+        if (!BLOCK_RE.test(t) && !(t.match(FAIL_RE) || []).length) return;
+        const b = flow.locator('button:has-text("delete_forever")').first();
+        if (!(await b.count())) return;
+        await b.click({ timeout: 4000 });
+        await flow.waitForTimeout(Math.round(rand(900, 1800)));
+      } catch (e) { return; }
+    }
+  }
+
+  // Flow blocked the session: back off on the SAME Flow page (no reload), clear the failed tile, re-check the settings and send the same prompt again.
   async function recoverFromBlock(i) {
     while (blockRetriesUsed < BLOCK_RETRIES) {
       const n = ++blockRetriesUsed;
       const waitMs = blockWaitSec(n) * 1000;
       if (waitMs + 150000 > timeLeft()) { console.log("::warning::Block retry " + n + " skipped: not enough time left"); break; }
-      console.log("::warning::Flow block retry " + n + " of " + BLOCK_RETRIES + ": waiting " + Math.round(waitMs / 1000) + " s, then reloading Flow");
+      console.log("::warning::Flow block retry " + n + " of " + BLOCK_RETRIES + ": waiting " + Math.round(waitMs / 1000) + " s on the same Flow page, then trying again (no reload)");
       await humanWait(waitMs);
       const late = cur;
       if (late && late.cands.length && finalizePrompt(i, late) === "saved") {
@@ -516,13 +536,8 @@ async function main() {
         return "done";
       }
       try {
-        await gotoFlow();
-        const t = await bodyText();
-        if (BLOCK_RE.test(t)) {
-          console.log("Flow still shows the unusual-activity notice after the wait");
-          await flow.screenshot({ path: path.join(DEBUG_DIR, "blocked-retry" + n + ".png") }).catch(() => {});
-          continue;
-        }
+        await flow.bringToFront().catch(() => {});
+        await dismissFailedTiles();
         await applySceneSettings();
         const r = await attemptPrompt(i);
         if (r !== "blocked") return r;
