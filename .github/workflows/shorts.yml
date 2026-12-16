@@ -33,15 +33,23 @@ name: Hindi Shorts
 #                (history in flow-cloud-history-*). The old cache names flow-session- / flow-history- are only read as a one-time fallback.
 #
 # FLOW CLOUD ENGINE (2026-12-15): the Flow Cloud job makes the pictures the way the long landscape video does (flow-batch/run_shorts_cloud.js):
-#   the DIRECT engine, no ZAPI extension. One signed-in Playwright Chromium (ensure_browser.js, port 9333) under xvfb, every prompt typed key
+#   the DIRECT engine, no ZAPI extension. One signed-in browser under xvfb, every prompt typed key
 #   by key into Flow's own prompt box, the project step and the agent-panel handling of the redesigned Flow, ONE Flow tab for every batch,
 #   batches of 5 pictures, 45-90 s between two pictures, a random 2-6 minute pause between batches (spent browsing random sites), "unusual
 #   activity" retries inside the session. Every finished batch is kept; the pictures go to the "flow-images" artifact and the make job makes
 #   whatever Flow did not make with the other providers. The old extension path is still there: package flow_cloud.engine "extension".
+#   BROWSER + IP (2026-12-16): the browser is CAMOUFOX (stealth Firefox, one shared browser for the whole run, camoufox_host.js) and, with the
+#   secret TS_AUTHKEY + the variable TS_EXIT_NODE set, only that browser goes through the PHONE's Tailscale exit node (flow-batch/phone_exit.sh):
+#   the same setup as the long landscape video. Both are the defaults, and the package can change them per package (standalone or queue):
+#   "flow_cloud": { "browser": "camoufox" | "chromium", "network": "phone" | "direct" }
 #   PACKAGE KEY flow_cloud (all fields optional; jobs/package.json, or the pasted package of a manual run):
-#     "flow_cloud": { "engine": "direct" | "extension", "model": "Nano Banana 2.1", "aspect": "3:4", "batch": 5,
+#     "flow_cloud": { "engine": "direct" | "extension", "browser": "camoufox" | "chromium", "network": "phone" | "direct",
+#                     "model": "Nano Banana 2.1", "aspect": "3:4", "batch": 5,
 #                     "pause_min": 2, "pause_max": 6, "delay_min": 45, "delay_max": 90, "type_mode": "type" | "mixed" | "paste" }
-#     engine    direct (default) or extension (the old ZAPI extension way, run_shorts_flow.js)
+#     engine    direct (default) or extension (the old ZAPI extension way, run_shorts_flow.js; it needs Chromium, so browser is forced to chromium)
+#     browser   camoufox (default, the long video's browser) or chromium (Playwright Chromium, ensure_browser.js)
+#     network   phone (default: browser traffic through the phone's Tailscale exit node; only Camoufox uses it, Chromium stays on the VM network)
+#               or direct (the GitHub VM network, the phone step is skipped)
 #     model     Flow model name as shown in Flow (default: the variable FLOW_MODEL, else Nano Banana 2.1)
 #     aspect    3:4 (default: the variable FLOW_ASPECT, else 3:4), also 9:16, 16:9, 1:1, 4:3, portrait, landscape, square
 #     batch     pictures per batch, 1 to 10 (default 5)
@@ -429,11 +437,13 @@ jobs:
           echo "Deleted the local images (they are on Google Drive)."
 
   # ---------------------------------------------------------------------------------------------------------------------------------
-  # FLOW CLOUD: Google Flow in Playwright Chromium on a GITHUB VM (ubuntu). Runs only when the package says image_mode "flow_cloud".
+  # FLOW CLOUD: Google Flow on a GITHUB VM (ubuntu). Runs only when the package says image_mode "flow_cloud".
   # Login: the 'Flow Cloud Login Refresh' workflow. Session cache: flow-cloud-session-*, history cache: flow-cloud-history-*.
   # Engine (2026-12-15): DIRECT by default (flow-batch/run_shorts_cloud.js, the same engine and settings as the long landscape video:
   # typed prompts, no ZAPI extension, one Flow tab, batches of 5 with pauses). The package key flow_cloud sets model, aspect, batch size,
-  # pauses, delays and the engine (see the header of this file). engine "extension" keeps the old ZAPI extension way.
+  # pauses, delays, the engine, the BROWSER (camoufox = default, or chromium) and the NETWORK (phone = default, or direct); see the header
+  # of this file. Camoufox + the phone's Tailscale IP is the same setup as the long landscape video (job flow_cloud of long_landscape.yml).
+  # engine "extension" keeps the old ZAPI extension way (Chromium only).
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     name: Flow Cloud (GitHub VM)
@@ -454,6 +464,8 @@ jobs:
 
       # The Flow settings of the package (key flow_cloud, every field optional). A field that is not set stays empty here and the default of
       # the next step (repository variable, else the built-in value) is used. Bad values are reported and ignored. Never fails the job.
+      # browser and network always get a value here (camoufox / phone when the package says nothing); when this step fails the outputs stay
+      # empty and every condition below treats empty as the same defaults.
       - name: Flow settings from the package (key flow_cloud)
         id: fs
         continue-on-error: true
@@ -467,7 +479,7 @@ jobs:
           fi
           python3 - <<'PY'
           import json, os
-          out = {'engine': '', 'model': '', 'aspect': '', 'chunk': '', 'pause_min': '', 'pause_max': '', 'delay_min': '', 'delay_max': '', 'type_mode': ''}
+          out = {'engine': '', 'model': '', 'aspect': '', 'chunk': '', 'pause_min': '', 'pause_max': '', 'delay_min': '', 'delay_max': '', 'type_mode': '', 'browser': '', 'network': ''}
           fc = {}
           try:
               d = json.load(open('/tmp/pkg_flow.json', encoding='utf-8'))
@@ -503,6 +515,31 @@ jobs:
               out['type_mode'] = tm
           elif tm:
               print('::warning::flow_cloud.type_mode "' + tm + '" is not understood (type, mixed or paste), using type')
+          br = str(fc.get('browser') or '').strip().lower().replace('-', '_').replace(' ', '_')
+          if br in ('camoufox', 'camofox', 'camefox', 'firefox'):
+              out['browser'] = 'camoufox'
+          elif br in ('chromium', 'playwright', 'playwright_chromium', 'chrome'):
+              out['browser'] = 'chromium'
+          elif br:
+              print('::warning::flow_cloud.browser "' + br + '" is not understood (camoufox or chromium), using camoufox')
+          nw = str(fc.get('network') or '').strip().lower().replace('-', '_').replace(' ', '_')
+          if nw in ('phone', 'mobile', 'tailscale', 'phone_ip', 'mobile_ip'):
+              out['network'] = 'phone'
+          elif nw in ('direct', 'vm', 'github', 'github_vm', 'none', 'off'):
+              out['network'] = 'direct'
+          elif nw:
+              print('::warning::flow_cloud.network "' + nw + '" is not understood (phone or direct), using phone')
+          # defaults and combinations
+          if out['engine'] == 'extension':
+              if out['browser'] != 'chromium':
+                  print('::notice::flow_cloud.engine "extension" needs Chromium (the ZAPI extension cannot run in Firefox), so the browser is chromium')
+              out['browser'] = 'chromium'
+          if not out['browser']:
+              out['browser'] = 'camoufox'
+          if not out['network']:
+              out['network'] = 'phone'
+          if out['browser'] == 'chromium' and out['network'] == 'phone':
+              print('::notice::Chromium uses the GitHub VM network; the phone IP (Tailscale exit node) is used by Camoufox only')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               for k, v in out.items():
                   f.write(k + '=' + v.replace('\n', ' ') + '\n')
@@ -512,6 +549,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      - name: Cache the Camoufox browser download
+        if: steps.fs.outputs.browser != 'chromium'
+        uses: actions/cache@v4
+        with:
+          path: flow-batch/home/.cache/camoufox
+          key: camoufox-browser-v1
 
       - name: Download ZAPI Flow extension
         if: steps.fs.outputs.engine == 'extension'
@@ -526,14 +570,25 @@ jobs:
           rm -rf "$DEST/_metadata"
           grep -m1 '"version"' "$DEST/manifest.json"
 
+      # Chromium: Playwright's Chromium. Camoufox (default): camoufox-js and its browser download, in the same private HOME the run step uses.
       - name: Install Flow dependencies
         working-directory: flow-batch
+        env:
+          FLOW_BROWSER: ${{ steps.fs.outputs.browser || 'camoufox' }}
         run: |
           npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
           sudo apt-get install -y xvfb
-          # ubuntu 24.04 blocks the browser sandbox for normal users; ensure_browser.js starts the browser itself, so allow it here.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if [ "$FLOW_BROWSER" = "chromium" ]; then
+            npx playwright install --with-deps chromium
+            # ubuntu 24.04 blocks the browser sandbox for normal users; ensure_browser.js starts the browser itself, so allow it here.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          else
+            export HOME="$GITHUB_WORKSPACE/flow-batch/home"
+            mkdir -p "$HOME"
+            npm install --no-save --no-audit --no-fund camoufox-js
+            sudo -E env "PATH=$PATH" npx playwright install-deps firefox
+            npx camoufox-js fetch
+          fi
 
       - name: Restore saved Flow Cloud session
         uses: actions/cache/restore@v4
@@ -567,11 +622,21 @@ jobs:
             flow-cloud-history-
             flow-history-
 
-      - name: Make sure the browser profile folder exists
-        run: mkdir -p flow-batch/profile/Default flow-batch/home
+      - name: Make sure the browser profile folders exist
+        run: mkdir -p flow-batch/profile/Default flow-batch/home flow-batch/camoufox-profile
 
-      # DIRECT engine (default): the same engine and settings as the long landscape video. The browser lives and dies with this display:
-      # ensure_browser.js and the run must be in the SAME xvfb-run.
+      # PHONE IP: with the secret TS_AUTHKEY and the variable TS_EXIT_NODE set, only the Camoufox browser goes through the phone's Tailscale exit
+      # node (phone_exit.sh sets FLOW_PROXY for the next steps). Without TS_AUTHKEY the script leaves the browser on the VM network.
+      # Skipped for network "direct" in the package and for Chromium (it does not use the proxy).
+      - name: Route the browser through my phone (Tailscale exit node)
+        if: steps.fs.outputs.browser != 'chromium' && steps.fs.outputs.network != 'direct'
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
+        run: bash flow-batch/phone_exit.sh
+
+      # DIRECT engine (default): the same engine and settings as the long landscape video. Camoufox (default): the run starts its own browser
+      # host inside this xvfb display. Chromium: ensure_browser.js and the run must be in the SAME xvfb-run.
       - name: Run Flow Cloud, direct engine (typed prompts, batches, pauses, one Flow tab)
         if: steps.fs.outputs.engine != 'extension'
         continue-on-error: true
@@ -579,7 +644,8 @@ jobs:
         working-directory: flow-batch
         env:
           FLOW_ENGINE: direct
-          FLOW_BROWSER: chromium
+          FLOW_BROWSER: ${{ steps.fs.outputs.browser || 'camoufox' }}
+          FLOW_NO_EXT: ${{ (steps.fs.outputs.browser != 'chromium') && '1' || '' }}
           FLOW_WINDOW: visible
           FLOW_URL: https://flow.google.com/
           PROMPTS_FILE: prompts/shorts_flow.json
@@ -595,10 +661,15 @@ jobs:
           SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
           SHORTS_BATCH_LIMIT_MIN: ${{ vars.SHORTS_BATCH_LIMIT_MIN || '60' }}
           SHORTS_BUDGET_MIN: ${{ vars.SHORTS_BUDGET_MIN || '205' }}
-          # Private empty home folder for this step (same as the long landscape job).
+          # Private empty home folder for this step (same as the long landscape job). The Camoufox download lives in it too.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
-        run: xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_shorts_cloud.js"
+        run: |
+          if [ "$FLOW_BROWSER" = "chromium" ]; then
+            xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_shorts_cloud.js"
+          else
+            xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node run_shorts_cloud.js"
+          fi
 
       # The kept batch pictures go back into downloads/final (always, also when the run was stopped or timed out).
       - name: Put the batch images together
