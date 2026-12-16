@@ -19,6 +19,11 @@
 // FLOW_DELAY_MAX (default 6 / 15).
 // Side panel: EXT_UI_WIDTH unset or "0" -> 400 px here. Another width: EXT_UI_WIDTH=450. Full-size extension tab: EXT_UI_WIDTH=full.
 // Optional: FLOW_CURSOR_FILE=/path/cursor.json also keeps the last cursor position across separate node processes of one run.
+// CAMOUFOX (FLOW_BROWSER=camoufox): all batches run in ONE process (camoufox_host.js), so to behave like one process per batch:
+//   - a page is hooked only once (the kept Flow tab would otherwise get one more idle-drift loop in every batch)
+//   - every batch (= every launchPersistentContext call) starts with fresh "history warm-up done" / "fresh Library done" flags and counters;
+//     FLOW_HISTORY / FLOW_FRESH_LIBRARY of the batch still decide whether the step runs
+//   - Camoufox has no fixed viewport, so the real window size of each page is read for the mouse movement
 const { chromium } = require("playwright");
 const fs = require("fs");
 
@@ -28,7 +33,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sleepQuiet = (ms) => new Promise((r) => { const t = setTimeout(r, ms); if (t.unref) t.unref(); }); // never keeps the process alive
 const pause = (a, b) => sleep(rand(a, b));
 const isExt = (page) => /^chrome-extension:/.test(page.url());
-const vp = (page) => page.viewportSize() || { width: 1440, height: 900 };
+const isCamoufox = () => String(process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox";
+const vp = (page) => page.viewportSize() || page.__vp || { width: 1440, height: 900 };
+// Camoufox only: reads the real window size once per page (viewportSize() is null there).
+async function measure(page) {
+  if (!isCamoufox() || page.__vp || page.viewportSize()) return;
+  try {
+    const v = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    if (v && v.width > 200 && v.height > 200) page.__vp = v;
+  } catch (e) { /* page is navigating: try again on the next move */ }
+}
 
 const stats = { clicks: 0, plain: 0, detours: 0, overshoots: 0, wiggles: 0, idle: 0, moves: 0, moveMs: 0 };
 let statsLogged = false;
@@ -97,6 +111,7 @@ async function glide(page, a, b, dur, straight) {
 // Not exclusive by itself: callers wrap it (moveTo below, humanClick, idle).
 async function moveRaw(page, x, y, o) {
   o = o || {};
+  await measure(page);
   const v = vp(page);
   const from = getPos(page) || { x: rand(100, 600), y: rand(100, 400) };
   const dx = x - from.x, dy = y - from.y;
@@ -131,6 +146,7 @@ async function type(page, text) {
 }
 
 async function wander(page) {
+  await measure(page);
   const v = vp(page);
   for (let i = 0; i < 2; i++) {
     await moveTo(page, rand(200, v.width - 200), rand(150, v.height - 200));
@@ -165,6 +181,7 @@ async function hoverWiggle(page, x, y) {
 // drift or the next click continues from exactly where this one stopped.
 function idle(page) {
   return exclusive(page, async () => {
+    await measure(page);
     const v = vp(page);
     const from = getPos(page) || { x: rand(200, v.width - 200), y: rand(150, v.height - 200) };
     const hop = Math.random() < 0.3;
@@ -213,6 +230,7 @@ async function humanClick(origClick, loc, opts) {
         await loc.scrollIntoViewIfNeeded({ timeout: Math.min(5000, (opts && opts.timeout) || 5000) });
         const b = await loc.boundingBox();
         if (b && b.width > 0 && b.height > 0) {
+          await measure(page);
           const tx = b.x + b.width * rand(0.3, 0.7), ty = b.y + b.height * rand(0.3, 0.7);
           const from = getPos(page) || { x: rand(100, 600), y: rand(100, 400) };
           if (Math.random() < 0.35) {
@@ -283,6 +301,8 @@ const extDelay = { done: false };
 const warm = { done: false };
 let patched = false;
 function hookPage(page) {
+  if (page.__humanHooked) return; // the kept Flow tab comes back in every Camoufox batch: one idle loop and one goto wrapper only
+  page.__humanHooked = true;
   if (!patched) { patched = true; patchProtos(page); }
   idleLoop(page);
   const goto = page.goto.bind(page);
@@ -321,6 +341,14 @@ function applySidePanelWidth() {
   console.log("ZAPI side panel width: " + (parseInt(process.env.EXT_UI_WIDTH, 10) > 0 ? process.env.EXT_UI_WIDTH + " px" : "full size"));
 }
 
+// Camoufox host: a new batch starts like a new process (see the header).
+function newBatch() {
+  warm.done = false;
+  lib.done = false;
+  for (const k of Object.keys(stats)) stats[k] = 0;
+  statsLogged = false;
+}
+
 let installed = false;
 function install() {
   if (installed || process.env.FLOW_HUMAN === "off") return;
@@ -328,6 +356,7 @@ function install() {
   applySidePanelWidth();
   const launch = chromium.launchPersistentContext.bind(chromium);
   chromium.launchPersistentContext = async (...args) => {
+    if (isCamoufox()) newBatch();
     const ctx = await launch(...args);
     ctx.pages().forEach(hookPage);
     ctx.on("page", hookPage);
