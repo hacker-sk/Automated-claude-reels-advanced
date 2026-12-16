@@ -15,6 +15,9 @@ name: Long Landscape Video
 #   Flow Cloud:  login workflow 'Flow Cloud Login Refresh'; the session is saved in the cache flow-cloud-session-* (history in flow-cloud-history-*).
 #   Flow Laptop: login workflow 'Flow Manual Login'; the signed-in browser profile lives on the home laptop.
 #
+# PHONE IP (Flow Cloud only): with secret TS_AUTHKEY + variable TS_EXIT_NODE set, only the Camoufox browser goes through the phone's Tailscale
+#   exit node (flow-batch/phone_exit.sh). Without TS_AUTHKEY the browser uses the GitHub VM network.
+#
 # ONE SET OF IMAGES FOR BOTH MODES: both jobs use the SAME Google Drive folder, <DRIVE_FOLDER or FlowBatch>/long-<package id>. The package id is
 #   the hash of the package WITHOUT its image_mode key, so changing image_mode and re-running gives the same id. Each job first copies everything
 #   already on Drive back (images made by the other mode too) and makes ONLY the missing images; the make job joins the images of both modes.
@@ -345,6 +348,12 @@ jobs:
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         # The same package gets its Drive images back whichever mode made them, so only the missing ones are made.
         run: node drive_restore.js "${{ steps.sub.outputs.name }}" long_images "${{ needs.prepare.outputs.vid }}"
+
+      - name: Route the browser through my phone (Tailscale exit node)
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
+        run: bash flow-batch/phone_exit.sh
 
       - name: Flow Cloud images, pass 1 (Camoufox, batches with pauses)
         id: pass1
