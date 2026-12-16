@@ -18,12 +18,19 @@
 // browser for the whole run, and every batch / every pause between batches is sent to it (node camoufox_host.js batch / pause <seconds>). With the
 // phone's Tailscale exit node (FLOW_PROXY, set by phone_exit.sh) only that browser goes through the phone's IP, and the host checks before every
 // batch that the phone still answers. FLOW_BROWSER=chromium (package flow_cloud.browser "chromium") keeps the old Playwright Chromium way
-// (ensure_browser.js, port 9333). Camoufox needs the direct engine. direct_wait_fix.js is a Chromium-batch preload and is not loaded inside the
-// host (the long video does not use it in Camoufox either), so the wait for one image is 9 minutes instead of 7 (it also covers the typing).
+// (ensure_browser.js, port 9333). Camoufox needs the direct engine. direct_wait_fix.js is normally a per-batch preload; the host runs every batch
+// inside ONE process, so here the HOST is started with  node -r ./direct_wait_fix.js camoufox_host.js  and the fix hooks every batch the host loads
+// (camoufox_host.js itself and the long video, which does not use the fix, are not touched).
+// SAME RETRY SYSTEM AS THE LONG VIDEO (2026-12-16 audit): "unusual activity" waits inside a batch are random 4-8 minutes (FLOW_BLOCK_WAITS, like the
+// long cloud job); a batch that is still blocked with NO picture after its in-session retries is not the end of the run any more: after a random
+// 4-6 minute wait (spent browsing) Flow is loaded again and the SAME batch is tried again, up to SHORTS_EXTRA_ATTEMPTS = 10 extra attempts in
+// the run (the long video's LONG_BLOCK_SESSIONS), as far as the time budget allows. The second pass in a fresh browser is in the workflow
+// (shorts_retry.js plan / merge around a second run of this file on the missing scenes).
 // Every value can be changed by the package (key flow_cloud, read by the workflow step "Flow settings from the package") or by repository
 // variables; this file only supplies the defaults when the workflow passes nothing:
 //   SHORTS_CHUNK 5 | SHORTS_PAUSE_MIN 2 | SHORTS_PAUSE_MAX 6 | FLOW_DELAY_MIN 45 | FLOW_DELAY_MAX 90 | FLOW_TYPE_MODE type |
-//   SHORTS_BATCH_LIMIT_MIN 60 (one batch, room for the block retries) | SHORTS_BUDGET_MIN 205 (whole step).
+//   SHORTS_BATCH_LIMIT_MIN 60 (one batch, room for the block retries) | SHORTS_BUDGET_MIN 205 (whole step) | FLOW_BLOCK_WAITS 4-8 |
+//   SHORTS_EXTRA_ATTEMPTS 10.
 // ERROR GUARDS (2026-12-15 review):
 //   1. a model or aspect that Flow Direct does not accept would stop EVERY batch at once, so Flow would make nothing: such a value is reported and
 //      the default is used instead;
@@ -50,7 +57,8 @@ const dflt = (k, v) => { if (!String(process.env[k] || "").trim()) process.env[k
 const CAMOUFOX = String(process.env.FLOW_BROWSER || "").trim().toLowerCase() === "camoufox";
 process.env.FLOW_ENGINE = "direct";
 dflt("FLOW_TYPE_MODE", "type");               // type every prompt key by key (human_type.js)
-dflt("FLOW_PROMPT_WAIT_SECONDS", CAMOUFOX ? "540" : "420");      // the wait for one image (Chromium: counted from the send, see direct_wait_fix.js; Camoufox: also covers the typing)
+dflt("FLOW_PROMPT_WAIT_SECONDS", "420");      // the wait for one image (counted from the send, see direct_wait_fix.js)
+dflt("FLOW_BLOCK_WAITS", "4-8");              // minutes between the in-session "unusual activity" retries, random (the long cloud job uses 4-8)
 dflt("FLOW_DELAY_MIN", "45");
 dflt("FLOW_DELAY_MAX", "90");
 dflt("SHORTS_CHUNK", "5");
@@ -58,6 +66,8 @@ dflt("SHORTS_PAUSE_MIN", "2");
 dflt("SHORTS_PAUSE_MAX", "6");
 dflt("SHORTS_BATCH_LIMIT_MIN", "60");
 dflt("SHORTS_BUDGET_MIN", "205");
+if (CAMOUFOX) dflt("FLOW_LAUNCH", "live");     // the long video's batches always carry FLOW_LAUNCH=live; the host replaces its environment with the batch's
+const EXTRA = (() => { const x = parseFloat(process.env.SHORTS_EXTRA_ATTEMPTS); return Number.isFinite(x) ? Math.max(0, Math.min(20, Math.round(x))) : 10; })();
 
 // ---- guard 1: model and aspect of the package ----
 try {
@@ -124,7 +134,11 @@ const CHANGES = [
   // guard 3: a batch never gets more time than the step budget has left (minus 8 minutes: the runner stops a batch 6 minutes after its limit)
   { name: "batch limit fits the time left", from: "const limit = ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN;", to: "const limit = Math.max(8, Math.min(ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 8));" },
   // guard 5: the same error in every batch (lost login, wrong settings, prompt box not found) must not repeat for the whole step
-  { name: "stop after 2 failed batches in a row", from: "if (r.abort) { abortReason = r.abort; break; }", to: "if (r.abort) { abortReason = r.abort; break; }\n    if (got === 0 && r.code && !r.timedOut && !blocked) { globalThis.__cloudFails = (globalThis.__cloudFails || 0) + 1; if (globalThis.__cloudFails >= 2) { console.log('::warning::run_shorts_cloud.js: 2 batches in a row ended with exit code ' + r.code + ' and made nothing (login, Flow settings or prompt box, see the batch log above) - stopping the batches, the other image providers make the rest.'); break; } } else { globalThis.__cloudFails = 0; }" }
+  { name: "stop after 2 failed batches in a row", from: "if (r.abort) { abortReason = r.abort; break; }", to: "if (r.abort) { abortReason = r.abort; break; }\n    if (got === 0 && r.code && !r.timedOut && !blocked) { globalThis.__cloudFails = (globalThis.__cloudFails || 0) + 1; if (globalThis.__cloudFails >= 2) { console.log('::warning::run_shorts_cloud.js: 2 batches in a row ended with exit code ' + r.code + ' and made nothing (login, Flow settings or prompt box, see the batch log above) - stopping the batches, the other image providers make the rest.'); break; } } else { globalThis.__cloudFails = 0; }" },
+  // the long video's extra attempts: a batch that is still blocked with NO picture after its in-session retries waits 4-6 minutes (browsing), loads Flow
+  // again and tries the same batch again (up to EXTRA times in the run, as far as the time budget allows) instead of ending the run
+  { name: "extra attempts after a blocked batch", from: 'if (blocked && got === 0) { console.log("::warning::Flow is still blocked after all retries and made nothing, stopping the batches here"); break; }',
+    to: "if (blocked && got === 0) {\n      globalThis.__extraTries = (globalThis.__extraTries || 0) + 1;\n      if (globalThis.__extraTries > " + EXTRA + ") { console.log('::warning::Flow is still blocked after all retries and " + EXTRA + " extra attempts and made nothing, stopping the batches here'); break; }\n      const w = Math.round((4 + Math.random() * 2) * 60);\n      if (BUDGET_MS - (Date.now() - started) < w * 1000 + 12 * 60000) { console.log('::warning::Flow is still blocked and the time budget has no room for another attempt, stopping the batches here'); break; }\n      console.log('Flow is still blocked and made nothing: extra attempt ' + globalThis.__extraTries + ' of " + EXTRA + " after a ' + Math.round(w / 6) / 10 + ' min wait, Flow is loaded again');\n      const why2 = await pauseWatch(w);\n      if (why2) { abortReason = why2; break; }\n      reuse = false;\n      ci--;\n      continue;\n    }" }
 ];
 for (const c of CHANGES) {
   const n = src.split(c.from).length - 1;
@@ -137,11 +151,14 @@ for (const c of CHANGES) {
 
 // ---- Camoufox (FLOW_BROWSER=camoufox): the same shared-browser engine as the long landscape video (run_long_cloud.js + camoufox_host.js) ----
 // Starts camoufox_host.js and waits (synchronously: the code below runs spawn-based batches) until its browser is up.
+// The host is started with the direct_wait_fix.js preload (-r): a Shorts prompt has 1500-3500 characters and takes minutes to type, so without it the wait for
+// the image would already be over when the prompt is sent (the prompt would be typed and sent a second time). The preload hooks every load of
+// run_flow_direct.js in the host process, so it applies to every batch.
 function startCamoufoxHost() {
   const stateFile = path.join(ROOT, "long_debug", "camoufox_host.json");
   const failFile = path.join(ROOT, "long_debug", "camoufox_host.failed");
   try { fs.mkdirSync(path.dirname(stateFile), { recursive: true }); fs.rmSync(stateFile, { force: true }); fs.rmSync(failFile, { force: true }); } catch (e) {}
-  const host = cp.spawn(process.execPath, ["camoufox_host.js"], { cwd: ROOT, stdio: "inherit", env: process.env });
+  const host = cp.spawn(process.execPath, ["-r", "./direct_wait_fix.js", "camoufox_host.js"], { cwd: ROOT, stdio: "inherit", env: process.env });
   host.unref();
   const sleepMs = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) {} };
   const end = Date.now() + 180000;
@@ -185,11 +202,11 @@ if (CAMOUFOX) {
     console.log("::warning::run_shorts_cloud.js: the pause command was found " + np + " time(s) in run_shorts_laptop.js (expected 1) - the pauses between batches will be plain waits (no browsing). run_shorts_laptop.js changed; this wrapper needs an update.");
   }
   startCamoufoxHost();
-  console.log("run_shorts_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch is sent to the host" + (String(process.env.FLOW_PROXY || "").trim() ? " | browser traffic goes through the phone (FLOW_PROXY set)" : " | no FLOW_PROXY: the browser uses the VM network"));
+  console.log("run_shorts_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js, with the direct_wait_fix.js preload); every batch is sent to the host" + (String(process.env.FLOW_PROXY || "").trim() ? " | browser traffic goes through the phone (FLOW_PROXY set)" : " | no FLOW_PROXY: the browser uses the VM network"));
 }
 console.log("run_shorts_cloud.js: Shorts batches on Flow Cloud with the DIRECT engine (typed prompts, no ZAPI extension; batches of " + process.env.SHORTS_CHUNK +
   ", " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s between pictures, " + process.env.SHORTS_PAUSE_MIN + "-" + process.env.SHORTS_PAUSE_MAX +
-  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", same Flow tab for every batch, browser " + (CAMOUFOX ? "CAMOUFOX" : "Chromium") + ")");
+  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", in-session block waits " + process.env.FLOW_BLOCK_WAITS + " min, up to " + EXTRA + " extra attempts, same Flow tab for every batch, browser " + (CAMOUFOX ? "CAMOUFOX" : "Chromium") + ")");
 
 const m = new Module(FILE, module);
 m.filename = FILE;
