@@ -19,9 +19,11 @@
 // Chromium. Direct engine only (the ZAPI extension is a Chrome extension). Camoufox has no CDP, so the batches cannot attach to a shared
 // browser from separate processes. Default (CAMOUFOX_SHARED unset or 1): this file starts camoufox_host.js, ONE process that owns ONE Camoufox
 // browser for the whole run and runs every batch inside itself; the batch command of run_long_laptop.js becomes  node camoufox_host.js batch
-// (sends the batch to the host and waits). Result = the Chromium behaviour: one browser, one login, one Flow tab, batches one after another
-// without a reload; Flow is loaded again only after a blocked batch (all in-session retries used) and in the first batch of every pass (pass 2
-// is a new process = a new browser). CAMOUFOX_SHARED=0: old way, every batch starts its own Camoufox (camoufox_session.js).
+// (sends the batch to the host and waits), and the pause command (pause_browse.js needs CDP) becomes  node camoufox_host.js pause <seconds>
+// (the host browses random sites in a temporary tab of the same browser). Result = the Chromium behaviour: one browser, one login, one Flow tab,
+// batches one after another without a reload; Flow is loaded again only after a blocked batch (all in-session retries used) and in the first
+// batch of every pass (pass 2 is a new process = a new browser). CAMOUFOX_SHARED=0: old way, every batch starts its own Camoufox
+// (camoufox_session.js), the pauses are plain waits.
 //
 // Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
 //   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
@@ -122,8 +124,14 @@ if (CAMOUFOX && SHARED) {
     process.exit(1);
   }
   src = src.replace(A, () => '["camoufox_host.js", "batch"]');
+  // The pause command (between batches, and before an extra attempt) becomes  node camoufox_host.js pause <seconds>: pause_browse.js attaches over CDP,
+  // which Firefox has not; the host browses in a temporary tab of the one browser instead. Not found = the pauses stay plain waits (warning only).
+  const PB = '["pause_browse.js", String(Math.round(s))]';
+  const np = src.split(PB).length - 1;
+  if (np === 1) src = src.replace(PB, () => '["camoufox_host.js", "pause", String(Math.round(s))]');
+  else console.log("::warning::run_long_cloud.js: pause browsing command found " + np + " time(s) in run_long_laptop.js (expected 1) - the pauses between batches stay plain waits.");
   startCamoufoxHost();
-  console.log("run_long_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch is sent to the host");
+  console.log("run_long_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch and every pause is sent to the host");
 } else if (CAMOUFOX) {
   // Old way (CAMOUFOX_SHARED=0): the batch preload use_profile_session.js (attaches to Chromium over CDP) becomes camoufox_session.js
   // (starts its own Camoufox). Every occurrence is replaced (the spawn line may exist more than once); at least one must exist.
