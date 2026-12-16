@@ -18,12 +18,13 @@
 // closes the context, and the context itself is only really closed by  stop.  flow_tab_keep.js (loaded once, in the host) sees the Flow tab of
 // the previous batch in ctx.pages() and reuses it (FLOW_REUSE_FLOW_TAB=1: no reload, same project) exactly like with Chromium. When run_long
 // asks for a fresh load (previous batch blocked / without images: FLOW_REUSE_FLOW_TAB=0) the old Flow tab is closed and Flow loads again, and the
-// one-time steps of human.js (fresh Library / project rotation, history warm-up) run again, as they do in a new Chromium batch process.
+// one-time steps (human.js: fresh Library + history warm-up; project_rotation.js: open the project in use / rotate) run again, as they do in a
+// new Chromium batch process.
 // A new pass = a new run_long_cloud.js process = a new host = a new browser (profile session/camoufox-profile and session/cookies.json kept).
 //
-// human.js is loaded here from a copy patched IN MEMORY (the file itself is not touched): its page hook runs once per page (a batch process
-// used to see each page once; here the Flow tab is seen by every batch), idle mouse drifts stop between batches, and the "once per process"
-// steps can be reset for a fresh load of Flow.
+// human.js and project_rotation.js are loaded here from copies patched IN MEMORY (the files themselves are not touched): the page hook of
+// human.js runs once per page (a batch process used to see each page once; here the Flow tab is seen by every batch), idle mouse drifts stop
+// between batches, and the "once per process" flags of both files can be reset for a fresh load of Flow.
 //
 // Env: CAMOUFOX_HOST_PORT (default 9444). Everything camoufox_session.js reads (CAMOUFOX_HEADLESS, CAMOUFOX_OS, ...) applies to the one browser.
 "use strict";
@@ -71,28 +72,23 @@ if (MODE === "batch") {
   host().catch((e) => { console.error("Camoufox host crashed:", short(e)); try { fs.writeFileSync(FAIL_FILE, short(e)); } catch (x) {} process.exit(1); });
 }
 
-// human.js from a copy patched in memory (all three anchors must be found exactly once, otherwise the original file is used unchanged).
-function loadPatchedHuman(log) {
+// A file of this folder loaded from a copy patched in memory. Every anchor must be found exactly once, otherwise the original file is used unchanged.
+function loadPatched(name, patches, whatIfNot, log) {
   try {
-    const file = require.resolve("./human.js");
+    const file = require.resolve("./" + name);
     let src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-    const P = [
-      ["function hookPage(page) {\n", "function hookPage(page) {\n  if (page.__humanHooked) return;\n  page.__humanHooked = true;\n"],
-      ["if (page.__noIdle > 0 || Date.now()", "if (page.__hold || page.__noIdle > 0 || Date.now()"],
-      ["module.exports = { install, moveTo, type, pause, wander, idle, rand };", "module.exports = { install, moveTo, type, pause, wander, idle, rand, __resetRun: () => { lib.done = false; warm.done = false; } };"]
-    ];
-    for (const [from] of P) {
+    for (const [from] of patches) {
       const n = src.split(from).length - 1;
-      if (n !== 1) { log("::warning::human.js patch anchor found " + n + " time(s) (expected 1) - the original human.js is used (idle loops may repeat, fresh-load steps run once)"); return; }
+      if (n !== 1) { log("::warning::" + name + " patch anchor found " + n + " time(s) (expected 1) - the original " + name + " is used (" + whatIfNot + ")"); return; }
     }
-    for (const [from, to] of P) src = src.replace(from, () => to);
+    for (const [from, to] of patches) src = src.replace(from, () => to);
     const m = new Module(file, module);
     m.filename = file;
     m.paths = Module._nodeModulePaths(ROOT);
     require.cache[file] = m;
     m._compile(src, file);
     m.loaded = true;
-  } catch (e) { log("::warning::human.js patch not applied: " + short(e)); }
+  } catch (e) { log("::warning::" + name + " patch not applied: " + short(e)); }
 }
 
 async function host() {
@@ -108,7 +104,15 @@ async function host() {
   process.env.FLOW_LAUNCH = "live";
   process.env.FLOW_KEEP_FLOW_TAB = "1";
 
-  loadPatchedHuman(log); // before anything else loads human.js
+  // before anything else loads these two files
+  loadPatched("human.js", [
+    ["function hookPage(page) {\n", "function hookPage(page) {\n  if (page.__humanHooked) return;\n  page.__humanHooked = true;\n"],
+    ["if (page.__noIdle > 0 || Date.now()", "if (page.__hold || page.__noIdle > 0 || Date.now()"],
+    ["module.exports = { install, moveTo, type, pause, wander, idle, rand };", "module.exports = { install, moveTo, type, pause, wander, idle, rand, __resetRun: () => { lib.done = false; warm.done = false; } };"]
+  ], "idle loops may repeat, the fresh Library / history warm-up run only once", log);
+  loadPatched("project_rotation.js", [
+    ["module.exports = { maybeRotate, dismissDialogs, dismissWelcome };", "module.exports = { maybeRotate, dismissDialogs, dismissWelcome, __resetRun: () => { handled = false; } };"]
+  ], "a Flow reload after a block would not open the saved project", log);
   const { chromium } = require("playwright");
   const session = require("./camoufox_session.js"); // replaces chromium.launchPersistentContext with the Camoufox launch
 
@@ -188,8 +192,10 @@ async function host() {
     hold(false);
     if (process.env.FLOW_REUSE_FLOW_TAB !== "1") {
       await closeOldFlowTabs();
-      // like a new Chromium batch process: the one-time steps of human.js (fresh Library / project rotation, history warm-up) run again
-      try { const h = require("./human"); if (typeof h.__resetRun === "function") h.__resetRun(); } catch (e) {}
+      // like a new Chromium batch process: the one-time steps (fresh Library + history warm-up, open the project in use / rotate) run again
+      for (const n of ["./human", "./project_rotation"]) {
+        try { const h = require(n); if (typeof h.__resetRun === "function") h.__resetRun(); } catch (e) {}
+      }
     }
     const file = require.resolve("./run_flow_direct.js");
     delete require.cache[file]; // fresh module state for every batch (the script ends with process.exit, which is caught below)
