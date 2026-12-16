@@ -8,7 +8,18 @@
 //   node camoufox_host.js          the host (started by run_long_cloud.js, stays up until the run ends)
 //   node camoufox_host.js batch    what run_long_laptop.js starts for every batch instead of  node -r ... run_flow_direct.js : it sends its
 //                                  environment to the host, waits until the batch is done and ends with the batch's exit code
+//   node camoufox_host.js pause <seconds>
+//                                  what run_long_laptop.js starts for the pause between batches (and the wait before an extra attempt) instead
+//                                  of  node pause_browse.js <seconds> : that one attaches over CDP (port 9333), which Firefox does not have, so
+//                                  it could only wait. Here the HOST browses random sites in a temporary tab of its own browser for that time
+//                                  (pause_browse.js waitBrowsing, same human reading / scrolling / clicking / typing), then brings the Flow tab back.
+//                                  Never fails: when the host cannot be reached it ends at once and the caller waits the rest of the time.
 //   node camoufox_host.js stop     saves the Google cookies, closes the browser, ends the host
+//
+// PHONE GUARD (only when FLOW_PROXY is set, i.e. the browser goes through the phone's Tailscale exit node): before every batch the host checks
+// that the phone still answers (curl through the SOCKS5 proxy). If it does not, NO batch is started: the host waits (PHONE_WAIT_MIN, default 30
+// minutes, checking every 20 s) instead of letting the batch fail and be counted as a Flow block. The net_gate.js watcher checks the VM network,
+// not the phone, so this is the phone's own watch.
 //
 // A batch = run_flow_direct.js, required fresh in this process with the batch's environment. Its chromium.launchPersistentContext(...) call is
 // answered with a per-batch FACADE of the one shared context: pages stay open, listeners / extra tabs of the batch are removed when the batch
@@ -22,6 +33,7 @@
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+const cp = require("child_process");
 
 const ROOT = __dirname;
 const DIR = path.join(ROOT, "long_debug");
@@ -51,6 +63,12 @@ if (MODE === "batch") {
   request("POST", "/batch", { env: process.env }).then(
     (r) => process.exit(typeof r.code === "number" ? r.code : 1),
     (e) => { console.error("::error::Camoufox host is not reachable on port " + PORT + ": " + short(e)); process.exit(1); }
+  );
+} else if (MODE === "pause") {
+  const secs = parseFloat(process.argv[3]) || 0;
+  request("POST", "/pause", { seconds: secs, env: { FLOW_PAUSE_BROWSE: process.env.FLOW_PAUSE_BROWSE, FLOW_CURSOR_FILE: process.env.FLOW_CURSOR_FILE } }).then(
+    () => process.exit(0),
+    (e) => { console.log("::warning::Camoufox host not reachable for the pause browsing (" + short(e) + ") - the caller waits instead"); process.exit(0); }
   );
 } else if (MODE === "stop") {
   request("POST", "/stop").then(() => process.exit(0), () => process.exit(0));
@@ -135,8 +153,29 @@ async function host() {
     log("closed " + old.length + " old Flow tab(s) - this batch loads Flow again");
   }
 
+  // PHONE GUARD: with FLOW_PROXY set, a batch only starts when the phone answers through the SOCKS5 proxy of the Tailscale exit node.
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function waitPhone(env) {
+    const m = /^socks5h?:\/\/([^:/]+:\d+)$/i.exec(String(env.FLOW_PROXY || ""));
+    if (!m) return;
+    const ok = () => {
+      try { return cp.spawnSync("curl", ["-fsS", "--max-time", "25", "--socks5-hostname", m[1], "-o", "/dev/null", "https://www.google.com/generate_204"], { timeout: 40000, stdio: "ignore" }).status === 0; }
+      catch (e) { return false; }
+    };
+    if (ok()) return;
+    const limitMin = Math.max(1, parseInt(env.PHONE_WAIT_MIN || "30", 10) || 30);
+    const end = Date.now() + limitMin * 60000;
+    log("::warning::the phone connection (Tailscale exit node) does not answer - no batch is started until it is back (waiting up to " + limitMin + " min). Check the phone: Tailscale on, exit node on, mobile data / Wi-Fi working, screen lock and battery saver not stopping the app.");
+    while (Date.now() < end) {
+      await sleepMs(20000);
+      if (ok()) { log("the phone connection is back - starting the batch"); return; }
+    }
+    log("::warning::the phone still does not answer after " + limitMin + " min - the batch is started anyway (it will probably fail and be retried)");
+  }
+
   async function runBatch(env) {
     current = null;
+    try { await waitPhone(env); } catch (e) { log("phone guard error (ignored): " + short(e)); }
     for (const k of Object.keys(process.env)) delete process.env[k];
     Object.assign(process.env, env);
     process.env.FLOW_BROWSER = "camoufox";
@@ -152,6 +191,23 @@ async function host() {
     return code;
   }
 
+  // The pause between batches / the wait before an extra attempt: browse random sites in a temporary tab of THIS browser (pause_browse.js),
+  // then the Flow tab comes back to the front. The Flow tab itself is never touched. Always lasts the full time (waitBrowsing sleeps the rest).
+  async function runPause(seconds, reqEnv) {
+    const ms = Math.max(0, Number(seconds) || 0) * 1000;
+    const t0 = Date.now();
+    try {
+      if (reqEnv && reqEnv.FLOW_PAUSE_BROWSE) process.env.FLOW_PAUSE_BROWSE = reqEnv.FLOW_PAUSE_BROWSE;
+      if (reqEnv && reqEnv.FLOW_CURSOR_FILE) process.env.FLOW_CURSOR_FILE = reqEnv.FLOW_CURSOR_FILE;
+      const pb = require("./pause_browse");
+      await pb.waitBrowsing(real, null, ms);
+    } catch (e) {
+      log("::warning::pause browsing failed, plain wait instead: " + short(e));
+      const left = ms - (Date.now() - t0);
+      if (left > 0) await sleepMs(left);
+    }
+  }
+
   async function stop() {
     stopping = true;
     try { await real.close(); } catch (e) {} // camoufox_session.js: saves the Google cookies first
@@ -165,6 +221,15 @@ async function host() {
       const reply = (o) => { try { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(o)); } catch (e) {} };
       if (req.url === "/ping") return reply({ ok: true });
       if (req.url === "/stop") { stop().then(() => { reply({ ok: true }); setTimeout(() => realExit(0), 300); }); return; }
+      if (req.url === "/pause") {
+        let data = {};
+        try { data = JSON.parse(body || "{}"); } catch (e) {}
+        queue = queue.then(async () => {
+          await runPause(data.seconds, data.env);
+          reply({ ok: true });
+        }).catch((e) => { log("pause error: " + short(e)); reply({ ok: false }); });
+        return;
+      }
       if (req.url === "/batch") {
         let data = {};
         try { data = JSON.parse(body || "{}"); } catch (e) {}

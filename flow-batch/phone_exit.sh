@@ -9,6 +9,9 @@
 #     flow-batch/long_debug/phone_exit.log keeps the stage lines + tailscale status; both go into the "long-flow-debug" artifact
 #   - on a failure the last lines of the daemon log and the tailscale status are printed in the step log
 # The phone's public IP is masked in the logs (::add-mask::).
+#
+# BROWSER CLOCK: once the phone works, its timezone is looked up through the phone (ip-api.com) and written to CAMOUFOX_TZ, so the Camoufox
+# browser clock matches the phone's location (camoufox_session.js). If the lookup fails nothing changes (the browser keeps its own clock).
 set -euo pipefail
 
 if [ -z "${TS_AUTHKEY:-}" ]; then
@@ -62,6 +65,19 @@ for i in 1 2 3 4 5 6; do
     echo "::add-mask::$VIA"
     echo "FLOW_PROXY=socks5://127.0.0.1:1055" >> "$GITHUB_ENV"
     say "OK: the browser will use the phone's IP (the VM's own IP is different, try $i)"
+    # the phone's timezone, so the browser clock matches the phone's location (never fails the step)
+    TZN="$(curl -fsS --max-time 20 --socks5-hostname 127.0.0.1:1055 'http://ip-api.com/json/?fields=status,timezone' 2>/dev/null | python3 -c 'import sys, json
+try:
+    d = json.load(sys.stdin)
+    print(d.get("timezone", "") if d.get("status") == "success" else "")
+except Exception:
+    print("")' 2>/dev/null || true)"
+    if [[ "$TZN" =~ ^[A-Za-z_]+/[A-Za-z_+/-]+$ ]]; then
+      echo "CAMOUFOX_TZ=$TZN" >> "$GITHUB_ENV"
+      say "the browser clock will match the phone's location: $TZN"
+    else
+      say "could not read the phone's timezone - the browser keeps its own clock"
+    fi
     exit 0
   fi
   if [ -z "$VIA" ]; then WHY="no answer through the phone"; else WHY="answered with the same IP as the VM (exit node not applied)"; fi

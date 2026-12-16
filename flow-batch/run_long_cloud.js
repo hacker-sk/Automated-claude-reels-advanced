@@ -22,6 +22,9 @@
 // (sends the batch to the host and waits). Result = the Chromium behaviour: one browser, one login, one Flow tab, batches one after another
 // without a reload; Flow is loaded again only after a blocked batch (all in-session retries used) and in the first batch of every pass (pass 2
 // is a new process = a new browser). CAMOUFOX_SHARED=0: old way, every batch starts its own Camoufox (camoufox_session.js).
+// 2026-12-16: the PAUSE between batches and the wait before an extra attempt (pause_browse.js attaches over CDP, which Firefox does not have)
+// now run inside the host too:  node camoufox_host.js pause <seconds>  -> the host browses random sites in its own browser, like Chromium.
+// If the pause command is not found in run_long_laptop.js this only logs a warning and the pauses are plain waits.
 //
 // Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
 //   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
@@ -122,6 +125,16 @@ if (CAMOUFOX && SHARED) {
     process.exit(1);
   }
   src = src.replace(A, () => '["camoufox_host.js", "batch"]');
+  // The pause between batches / the wait before an extra attempt: pause_browse.js would attach over CDP (port 9333), which Firefox does not have,
+  // so it could only wait. The host browses in its own browser instead. Not found = only a warning: the pauses are then plain waits.
+  const P = '["pause_browse.js", String(Math.round(s))]';
+  const np = src.split(P).length - 1;
+  if (np === 1) {
+    src = src.replace(P, () => '["camoufox_host.js", "pause", String(Math.round(s))]');
+    console.log("run_long_cloud.js: pauses between batches browse inside the Camoufox host (camoufox_host.js pause)");
+  } else {
+    console.log("::warning::run_long_cloud.js: the pause command was found " + np + " time(s) in run_long_laptop.js (expected 1) - the pauses between batches will be plain waits (no browsing). run_long_laptop.js changed; this wrapper needs an update.");
+  }
   startCamoufoxHost();
   console.log("run_long_cloud.js: CAMOUFOX browser - ONE shared browser for all batches (camoufox_host.js); every batch is sent to the host");
 } else if (CAMOUFOX) {
