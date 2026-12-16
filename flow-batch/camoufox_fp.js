@@ -8,6 +8,7 @@
 // applyFingerprint(lo) changes lo.env in place (lo = the object returned by camoufox-js launchOptions). It never throws.
 const fs = require("fs");
 const path = require("path");
+require("./goto_retry"); // Flow page loads are retried when the connection stalls
 
 const FILE = path.join(__dirname, "session", "camoufox-config.json");
 const isCfg = (k) => /^CAMOU_CONFIG_\d+$/.test(k);
