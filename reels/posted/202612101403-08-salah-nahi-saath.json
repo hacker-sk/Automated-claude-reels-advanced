@@ -9,5 +9,14 @@
   "package_file": "08-salah-nahi-saath.json",
   "attempts": 0,
   "made_at": "2026-12-10T14:33:40Z",
-  "run_id": "48562938390"
+  "run_id": "48562938390",
+  "post_ids": {
+    "Instagram": "6b22afea80b9cf0bac0ef8f0",
+    "Facebook": "6b22afec504cf09fac86e837"
+  },
+  "posted_at": "2026-12-16T15:36:06Z",
+  "errors": [
+    "YouTube: You have already scheduled the maximum number of posts YouTube allows in a day (1). Please consider scheduling this post for another day."
+  ],
+  "warnings": []
 }
