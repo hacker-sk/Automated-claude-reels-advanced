@@ -282,8 +282,9 @@ async function main() {
   async function dismissFlowOverlays() {
     for (let i = 0; i < 5; i++) {
       let did = false;
-      for (const sel of ['button:has-text("Skip")', 'button:has-text("Got it")', 'button:has-text("No thanks")', 'button:has-text("Dismiss")']) {
-        const b = flow.locator(sel).first();
+      // exact names only: the page also has a "Skip to main content" link that a substring match would hit first
+      for (const nameRe of [/^skip$/i, /^got it$/i, /^no thanks$/i, /^dismiss$/i]) {
+        const b = flow.getByRole("button", { name: nameRe }).first();
         if (await b.isVisible().catch(() => false)) { await b.click({ timeout: 3000 }).catch(() => {}); did = true; await flow.waitForTimeout(700); }
       }
       if (!did) break;
