@@ -278,10 +278,44 @@ async function main() {
     } catch (e) {}
   }
   async function bodyText() { return flow.locator("body").innerText().catch(() => ""); }
+  // New Flow home page (Dec 2026): no automatic redirect into a project any more, and a welcome tour + promo banners sit on top.
+  async function dismissFlowOverlays() {
+    for (let i = 0; i < 5; i++) {
+      let did = false;
+      for (const sel of ['button:has-text("Skip")', 'button:has-text("Got it")', 'button:has-text("No thanks")', 'button:has-text("Dismiss")']) {
+        const b = flow.locator(sel).first();
+        if (await b.isVisible().catch(() => false)) { await b.click({ timeout: 3000 }).catch(() => {}); did = true; await flow.waitForTimeout(700); }
+      }
+      if (!did) break;
+    }
+  }
+  const onProjectUrl = () => /\/project\//.test(flow.url()) && flow.url().indexOf("accounts.google.com") === -1;
+  async function openProjectFromHome() {
+    await dismissFlowOverlays();
+    const direct = (process.env.FLOW_PROJECT_URL || cfg.flowProjectUrl || "").trim();
+    if (direct) { await flow.goto(direct, { waitUntil: "domcontentloaded" }).catch(() => {}); for (let k = 0; k < 10 && !onProjectUrl(); k++) await flow.waitForTimeout(1500); if (onProjectUrl()) return; }
+    const tab = flow.getByText(/^Projects$/).first();
+    if (await tab.isVisible().catch(() => false)) { await tab.click({ timeout: 5000 }).catch(() => {}); await flow.waitForTimeout(2500); }
+    await dismissFlowOverlays();
+    const wantName = (process.env.FLOW_PROJECT_NAME || cfg.flowProjectName || "").trim().toLowerCase();
+    let link = null;
+    for (let k = 0; k < 10 && !link; k++) {
+      const links = flow.locator('a[href*="/project/"]');
+      const n = await links.count().catch(() => 0);
+      if (n) {
+        link = links.first();
+        if (wantName) for (let i = 0; i < n; i++) { const t = ((await links.nth(i).innerText().catch(() => "")) || "").toLowerCase(); if (t.includes(wantName)) { link = links.nth(i); break; } }
+      } else await flow.waitForTimeout(1500);
+    }
+    if (!link) { console.log("::warning::Flow home loaded but no project link was found"); return; }
+    await link.click({ timeout: 8000 }).catch(() => {});
+    for (let k = 0; k < 15 && !onProjectUrl(); k++) await flow.waitForTimeout(1500);
+  }
   async function gotoFlow() {
     await waitOnline(30);
     await flow.goto(FLOW_URL, { waitUntil: "domcontentloaded" });
     for (let k = 0; k < 13 && !/\/project\//.test(flow.url()); k++) await flow.waitForTimeout(2000); // the fresh-Library step may still be running
+    if (!onProjectUrl() && flow.url().indexOf("accounts.google.com") === -1) { await flow.waitForTimeout(2500); await openProjectFromHome().catch((e) => console.log("::warning::openProjectFromHome:", redact(e && e.message))); }
     await flow.waitForTimeout(Math.round(rand(3000, 5000)));
   }
 
@@ -290,7 +324,11 @@ async function main() {
   const onProject = /\/project\//.test(flow.url()) && flow.url().indexOf("accounts.google.com") === -1;
   console.log("Flow after load:", safeUrl(flow.url()), "| on project:", onProject);
   await snapshot("01b-flow-load");
-  if (!onProject) throw new Error("AUTH FAILED: Flow did not open the project (ended on " + safeUrl(flow.url()) + "). The signed-in session is out - run Flow Cloud Login Refresh / Flow Manual Login again.");
+  if (!onProject) {
+    const t = (await bodyText()).slice(0, 300).replace(/\s+/g, " ");
+    const signedOut = flow.url().indexOf("accounts.google.com") !== -1 || /\bsign in\b/i.test(t.slice(0, 200)) && !/Projects|Quick Flows/i.test(t);
+    throw new Error((signedOut ? "AUTH FAILED: Flow is signed out (ended on " : "PROJECT NOT OPENED: Flow home loaded but the project could not be opened (ended on ") + safeUrl(flow.url()) + "). " + (signedOut ? "Run Flow Cloud Login Refresh / Flow Manual Login again." : "Set FLOW_PROJECT_URL or flowProjectName. Page text: " + redact(t)));
+  }
 
   async function applySceneSettings() {
     await flow.bringToFront().catch(() => {});
@@ -597,3 +635,4 @@ main().catch((e) => {
   try { EVID.error = redact(e && e.message); fs.writeFileSync(path.join(DEBUG_DIR, "flow-network.json"), JSON.stringify(EVID, null, 2)); fs.writeFileSync(path.join(DEBUG_DIR, "direct-images.json"), JSON.stringify(CAND_LOG, null, 2)); } catch (_) {}
   process.exit(1);
 });
+
