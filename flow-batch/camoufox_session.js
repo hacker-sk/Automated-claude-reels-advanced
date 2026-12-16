@@ -14,6 +14,7 @@
 // Env: CAMOUFOX_HEADLESS = true | false | virtual (default: false when DISPLAY is set - the job runs under xvfb - else "virtual")
 //      CAMOUFOX_HUMANIZE = 1 -> Camoufox's own human-like mouse movement (default off: human.js already moves the mouse)
 //      CAMOUFOX_OS = windows | macos | linux (default: Camoufox picks)   CAMOUFOX_PROFILE = profile folder override
+//      FLOW_PROXY = proxy for the browser (set by phone_exit.sh: the phone's Tailscale exit node)
 const fs = require("fs");
 const path = require("path");
 
@@ -90,10 +91,11 @@ if ((process.env.FLOW_BROWSER || "").toLowerCase() === "camoufox") {
     const vp = o.viewport;
     if (vp && vp.width && vp.height) copts.window = [vp.width, vp.height];
     const lo = await launchOptions(copts);
+    if (process.env.FLOW_PROXY) lo.proxy = { server: process.env.FLOW_PROXY };
     fs.mkdirSync(PROFILE, { recursive: true });
     fs.mkdirSync(DL_DIR, { recursive: true });
     const ctx = await firefox.launchPersistentContext(PROFILE, Object.assign({}, lo, firefoxContextOptions(o)));
-    console.log("Camoufox: started (headless=" + headless + "), profile " + PROFILE + " | Firefox has no CDP, so no extension and no port 9333");
+    console.log("Camoufox: started (headless=" + headless + "), profile " + PROFILE + " | Firefox has no CDP, so no extension and no port 9333" + (process.env.FLOW_PROXY ? " | traffic goes through the phone" : ""));
 
     try {
       const have = (await ctx.cookies()).filter(isGoogle);

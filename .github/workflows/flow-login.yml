@@ -3,6 +3,7 @@ name: Flow Cloud Login Refresh
 # (cache flow-cloud-session-*). It is NOT the laptop login: the laptop uses 'Flow Manual Login' and its own browser profile.
 # Input 'browser' (default camoufox): the login is made in Camoufox, the same browser the Flow Cloud long-video job uses (flow-batch/login_flow_camoufox.js).
 # Pick chromium for the old Chromium login.
+# Phone IP: with secret TS_AUTHKEY + variable TS_EXIT_NODE set, the Camoufox login goes through the phone (flow-batch/phone_exit.sh).
 on:
   workflow_dispatch:
     inputs:
@@ -70,6 +71,12 @@ jobs:
           restore-keys: |
             flow-cloud-session-
             flow-session-
+      - name: Route the browser through my phone (Tailscale exit node)
+        if: (inputs.browser || 'camoufox') == 'camoufox'
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
+        run: bash flow-batch/phone_exit.sh
       - name: Log in and save session
         working-directory: flow-batch
         env:
