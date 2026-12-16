@@ -64,7 +64,8 @@ for i in 1 2 3 4 5 6; do
     say "OK: the browser will use the phone's IP (the VM's own IP is different, try $i)"
     exit 0
   fi
-  say "phone not reachable yet (try $i of 6): through-phone IP '${VIA:+got one, same as the VM}${VIA:-none}'"
+  if [ -z "$VIA" ]; then WHY="no answer through the phone"; else WHY="answered with the same IP as the VM (exit node not applied)"; fi
+  say "phone not reachable yet (try $i of 6): $WHY"
   sleep 15
 done
 echo "::error::Cannot reach the internet through the phone. Check: Tailscale is on, 'Run as exit node' is on and approved, mobile data works."
