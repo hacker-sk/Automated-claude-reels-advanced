@@ -42,6 +42,9 @@ name: Hindi Shorts
 #   secret TS_AUTHKEY + the variable TS_EXIT_NODE set, only that browser goes through the PHONE's Tailscale exit node (flow-batch/phone_exit.sh):
 #   the same setup as the long landscape video. Both are the defaults, and the package can change them per package (standalone or queue):
 #   "flow_cloud": { "browser": "camoufox" | "chromium", "network": "phone" | "direct" }
+#   RETRY SYSTEM OF THE LONG VIDEO (2026-12-16): in-session block waits 4-8 min, up to 10 extra attempts after a blocked batch with no picture
+#   (run_shorts_cloud.js), and a SECOND PASS in a fresh browser for the scenes that are still missing after pass 1 (shorts_retry.js plan / merge
+#   around a second run of run_shorts_cloud.js). Job limit 360 min: pass 1 up to 205 min, pass 2 up to 115 min.
 #   PACKAGE KEY flow_cloud (all fields optional; jobs/package.json, or the pasted package of a manual run):
 #     "flow_cloud": { "engine": "direct" | "extension", "browser": "camoufox" | "chromium", "network": "phone" | "direct",
 #                     "model": "Nano Banana 2.1", "aspect": "3:4", "batch": 5,
@@ -444,13 +447,15 @@ jobs:
   # pauses, delays, the engine, the BROWSER (camoufox = default, or chromium) and the NETWORK (phone = default, or direct); see the header
   # of this file. Camoufox + the phone's Tailscale IP is the same setup as the long landscape video (job flow_cloud of long_landscape.yml).
   # engine "extension" keeps the old ZAPI extension way (Chromium only).
+  # Like the long video: pass 1 (205 min budget), then a SECOND PASS in a fresh browser for the scenes still missing (115 min budget). The job
+  # limit is 360 minutes, the most GitHub-hosted runners allow.
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     name: Flow Cloud (GitHub VM)
     needs: prepare
     if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow_cloud'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/flow-batch/pw-browsers
     steps:
@@ -635,9 +640,10 @@ jobs:
           TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
         run: bash flow-batch/phone_exit.sh
 
-      # DIRECT engine (default): the same engine and settings as the long landscape video. Camoufox (default): the run starts its own browser
+      # PASS 1. DIRECT engine (default): the same engine and settings as the long landscape video. Camoufox (default): the run starts its own browser
       # host inside this xvfb display. Chromium: ensure_browser.js and the run must be in the SAME xvfb-run.
-      - name: Run Flow Cloud, direct engine (typed prompts, batches, pauses, one Flow tab)
+      - name: Run Flow Cloud, direct engine, pass 1 (typed prompts, batches, pauses, one Flow tab)
+        id: pass1
         if: steps.fs.outputs.engine != 'extension'
         continue-on-error: true
         timeout-minutes: 215
@@ -677,6 +683,78 @@ jobs:
         continue-on-error: true
         working-directory: flow-batch
         run: node run_shorts_laptop.js finalize
+
+      # PASS 2 (like the long video): the scenes that are still without a picture are made in a NEW browser (a fresh Camoufox host, a fresh login
+      # from the saved session, Flow loaded again). shorts_retry.js plan keeps the finished pictures in shorts_keep/final, empties downloads/final and
+      # writes the prompts of the missing scenes; merge puts everything together again. Not after a stop for lost internet or runner.
+      - name: Check which scenes are still missing
+        id: plan
+        if: always() && steps.fs.outputs.engine != 'extension' && steps.pass1.outputs.flow_aborted != 'true'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: node shorts_retry.js plan
+
+      # run_shorts_laptop.js wipes shorts_keep at its start, so the pass 1 pictures wait in another folder while pass 2 runs.
+      - name: Set the pass 1 pictures aside for pass 2
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: |
+          rm -rf shorts_keep_pass1
+          mv shorts_keep shorts_keep_pass1
+
+      - name: Run Flow Cloud, direct engine, pass 2 (fresh browser, only the missing scenes)
+        id: pass2
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        timeout-minutes: 125
+        working-directory: flow-batch
+        env:
+          FLOW_ENGINE: direct
+          FLOW_BROWSER: ${{ steps.fs.outputs.browser || 'camoufox' }}
+          FLOW_NO_EXT: ${{ (steps.fs.outputs.browser != 'chromium') && '1' || '' }}
+          FLOW_WINDOW: visible
+          FLOW_URL: https://flow.google.com/
+          PROMPTS_FILE: prompts/shorts_flow_retry.json
+          FLOW_ASPECT: ${{ steps.fs.outputs.aspect || vars.FLOW_ASPECT || '3:4' }}
+          FLOW_COUNT: "1"
+          FLOW_MODEL: ${{ steps.fs.outputs.model || vars.FLOW_MODEL || 'Nano Banana 2.1' }}
+          FLOW_TYPE_MODE: ${{ steps.fs.outputs.type_mode || 'type' }}
+          FLOW_DELAY_MIN: ${{ steps.fs.outputs.delay_min || '45' }}
+          FLOW_DELAY_MAX: ${{ steps.fs.outputs.delay_max || '90' }}
+          SHORTS_CHUNK: ${{ steps.fs.outputs.chunk || vars.SHORTS_CHUNK || '5' }}
+          SHORTS_PAUSE_MIN: ${{ steps.fs.outputs.pause_min || vars.SHORTS_PAUSE_MIN || '2' }}
+          SHORTS_PAUSE_MAX: ${{ steps.fs.outputs.pause_max || vars.SHORTS_PAUSE_MAX || '6' }}
+          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
+          SHORTS_BATCH_LIMIT_MIN: ${{ vars.SHORTS_BATCH_LIMIT_MIN || '60' }}
+          SHORTS_BUDGET_MIN: "115"
+          HOME: ${{ github.workspace }}/flow-batch/home
+          USERPROFILE: ${{ github.workspace }}/flow-batch/home
+        run: |
+          if [ "$FLOW_BROWSER" = "chromium" ]; then
+            xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node ensure_browser.js && node run_shorts_cloud.js"
+          else
+            xvfb-run -a --server-args="-screen 0 1440x900x24" bash -c "mkdir -p \"$HOME\" && node run_shorts_cloud.js"
+          fi
+
+      # Pass 2 kept its pictures under their retry numbers (scene_01 = the first missing scene); finalize turns them into downloads/final, then the
+      # pass 1 pictures come back and merge renames every retry picture to its real scene number.
+      - name: Put the pass 2 batch images together
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: node run_shorts_laptop.js finalize
+
+      - name: Put the pass 2 images together with the pass 1 images
+        if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
+        continue-on-error: true
+        working-directory: flow-batch
+        run: |
+          if [ -d shorts_keep_pass1 ]; then
+            rm -rf shorts_keep
+            mv shorts_keep_pass1 shorts_keep
+          fi
+          node shorts_retry.js merge
 
       # OLD engine (package flow_cloud.engine = "extension"): the ZAPI extension, as before 2026-12-15.
       - name: Run Flow Cloud batch (extension engine, fresh session after every block)
