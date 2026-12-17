@@ -26,6 +26,15 @@
 // 4-6 minute wait (spent browsing) Flow is loaded again and the SAME batch is tried again, up to SHORTS_EXTRA_ATTEMPTS = 10 extra attempts in
 // the run (the long video's LONG_BLOCK_SESSIONS), as far as the time budget allows. The second pass in a fresh browser is in the workflow
 // (shorts_retry.js plan / merge around a second run of this file on the missing scenes).
+// LIVE SAVE + BACKGROUND DRIVE UPLOAD (like image_sidecar.js of the long video): every 5 seconds the pictures the running batch has finished are
+// copied into shorts_keep/final under their real scene numbers (a picture is safe a few seconds after Flow delivered it, also when the run
+// crashes or is cut off later), and every ~45 seconds, when something changed, shorts_keep/final is copied to Google Drive in a SEPARATE process
+// (drive_upload.js, quick mode), so an upload never slows Flow down. Needs RCLONE_CONF and SHORTS_DRIVE_SUB (pass 1 only; pass 2 uses retry
+// numbers and has no Drive folder). FLOW_SIDECAR=off switches live saving and the background upload off (then the old upload after each batch runs).
+// INTERNET WATCH (like net_gate.js of the long video): net_gate.js watch runs next to the run and logs every offline / online event to
+// long_debug/net_state.json. A batch during which the connection was lost is NOT counted as a Flow block and NOT as a failed batch (the 2-failed-batches
+// guard); the run waits for the connection (SHORTS_NET_WAIT_MIN, 600 minutes by default in the workflow, never more than the time budget has left)
+// and goes on, and the scenes that are still missing are made in pass 2. NET_WATCH=off switches the watcher off.
 // Every value can be changed by the package (key flow_cloud, read by the workflow step "Flow settings from the package") or by repository
 // variables; this file only supplies the defaults when the workflow passes nothing:
 //   SHORTS_CHUNK 5 | SHORTS_PAUSE_MIN 2 | SHORTS_PAUSE_MAX 6 | FLOW_DELAY_MIN 45 | FLOW_DELAY_MAX 90 | FLOW_TYPE_MODE type |
@@ -40,7 +49,7 @@
 //   4. direct_wait_fix.js (preload): the wait for an image starts when the prompt is sent, not when typing starts;
 //   5. two batches in a row that end with an error exit code and no picture (lost login, wrong Flow settings, prompt box not found: the same
 //      error would repeat in every batch, each with its pause) stop the batches; the pictures made so far are kept and the other image providers
-//      make the rest.
+//      make the rest. A batch that lost the internet does not count.
 // Started like the long job does:
 //   Chromium:  xvfb-run -a bash -c "node ensure_browser.js && node run_shorts_cloud.js"   (the signed-in Playwright Chromium on port 9333, no extension)
 //   Camoufox:  xvfb-run -a bash -c "node run_shorts_cloud.js"                              (no ensure_browser.js: the host starts the browser)
@@ -123,6 +132,38 @@ try {
   console.log("::warning::run_shorts_cloud.js: the time estimate was skipped (" + String(e && e.message).slice(0, 100) + ")");
 }
 
+// Code that is added to the end of run_shorts_laptop.js (as text, before main() starts): the live save, the background Drive upload and the
+// internet-lost check. It uses what run_shorts_laptop.js defines (fs, path, cp, ROOT, KEEP, SCENE, harvest).
+const INJECT = [
+  "// ---- added by run_shorts_cloud.js: live save + background Drive upload (like image_sidecar.js) and the internet-lost check (like net_gate.js) ----",
+  "function __netLostSince(ts) {",
+  "  try { if (cp.spawnSync(process.execPath, ['net_gate.js', 'check'], { cwd: ROOT, stdio: 'ignore' }).status !== 0) return true; } catch (e) {}",
+  "  try { const s = JSON.parse(fs.readFileSync(path.join(ROOT, 'long_debug', 'net_state.json'), 'utf8')); return (s.events || []).some((e) => e.ev === 'offline' && Date.parse(e.t) >= ts); } catch (e) { return false; }",
+  "}",
+  "if (process.env.FLOW_SIDECAR !== 'off') {",
+  "  const sub = (process.env.SHORTS_DRIVE_SUB || '').trim();",
+  "  const canUp = !!sub && !!(process.env.RCLONE_CONF || '').trim();",
+  "  let lastSig = '', uploading = false, lastUp = 0;",
+  "  const sig = () => { try { return fs.readdirSync(KEEP).filter((f) => SCENE.test(f)).map((f) => f + ':' + fs.statSync(path.join(KEEP, f)).size).sort().join('|'); } catch (e) { return ''; } };",
+  "  console.log('[sidecar] started: finished pictures are saved every 5 s, Drive upload every ~45 s in the background (' + (canUp ? 'upload on' : 'upload off: RCLONE_CONF or SHORTS_DRIVE_SUB missing') + ')');",
+  "  setInterval(() => {",
+  "    const b = globalThis.__liveBatch;",
+  "    if (b) { try { harvest(b.start, b.len); } catch (e) {} }",
+  "    if (!canUp || uploading) return;",
+  "    if (Date.now() - lastUp < 45000 && !globalThis.__uploadNow) return;",
+  "    const s = sig();",
+  "    if (!s || s === lastSig) { globalThis.__uploadNow = false; return; }",
+  "    uploading = true; lastUp = Date.now(); globalThis.__uploadNow = false;",
+  "    try {",
+  "      const c = cp.spawn(process.execPath, ['drive_upload.js', sub], { cwd: ROOT, stdio: 'inherit', env: Object.assign({}, process.env, { UPLOAD_QUICK: '1', UPLOAD_SRC: KEEP, GITHUB_OUTPUT: '' }) });",
+  "      c.on('close', (code) => { uploading = false; if (code === 0) { lastSig = s; console.log('[sidecar] Drive copy is up to date (' + s.split('|').length + ' picture(s))'); } else console.log('::warning::[sidecar] Drive upload not done, tried again later'); });",
+  "      c.on('error', () => { uploading = false; });",
+  "    } catch (e) { uploading = false; }",
+  "  }, 5000).unref();",
+  "}",
+  'main().catch((e) => { console.log("::error::" + (e && e.stack || e)); process.exit(1); });'
+].join("\n");
+
 const CHANGES = [
   // every batch runs the direct script instead of the extension script (same -r preloads: signed-in browser, same Flow tab), plus the human typing layer and the wait fix
   { name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched.js"]', to: '"./flow_tab_keep.js", "-r", "./human_type_preload.js", "-r", "./direct_wait_fix.js", "run_flow_direct.js"]' },
@@ -133,12 +174,23 @@ const CHANGES = [
   { name: "batch time budget", from: "FLOW_STEP_LIMIT_MIN: String(limit),", to: "FLOW_STEP_LIMIT_MIN: String(limit),\n      FLOW_MAX_WAIT_MIN: String(limit)," },
   // guard 3: a batch never gets more time than the step budget has left (minus 8 minutes: the runner stops a batch 6 minutes after its limit)
   { name: "batch limit fits the time left", from: "const limit = ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN;", to: "const limit = Math.max(8, Math.min(ci === 0 ? FIRST_LIMIT_MIN : BATCH_LIMIT_MIN, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 8));" },
-  // guard 5: the same error in every batch (lost login, wrong settings, prompt box not found) must not repeat for the whole step
-  { name: "stop after 2 failed batches in a row", from: "if (r.abort) { abortReason = r.abort; break; }", to: "if (r.abort) { abortReason = r.abort; break; }\n    if (got === 0 && r.code && !r.timedOut && !blocked) { globalThis.__cloudFails = (globalThis.__cloudFails || 0) + 1; if (globalThis.__cloudFails >= 2) { console.log('::warning::run_shorts_cloud.js: 2 batches in a row ended with exit code ' + r.code + ' and made nothing (login, Flow settings or prompt box, see the batch log above) - stopping the batches, the other image providers make the rest.'); break; } } else { globalThis.__cloudFails = 0; }" },
+  // internet watch: the wait for the connection before a batch never goes past the time budget that is left
+  { name: "wait for the internet within the budget", from: "if (!(await waitOnline(NET_WAIT_MIN))) {", to: "if (!(await waitOnline(Math.min(NET_WAIT_MIN, Math.max(1, Math.floor((BUDGET_MS - (Date.now() - started)) / 60000) - 10))))) {" },
+  // live save: the pictures of the running batch are copied into shorts_keep/final every 5 s (INJECT); the internet-lost check runs after every batch
+  { name: "live batch + internet-lost check", from: "const r = await runBatch(env, limit);",
+    to: "globalThis.__batchStart = Date.now();\n    globalThis.__liveBatch = { start: start, len: list.length };\n    const r = await runBatch(env, limit);\n    globalThis.__liveBatch = null;\n    globalThis.__netLost = __netLostSince(globalThis.__batchStart);\n    if (globalThis.__netLost) console.log('::warning::Internet / GitHub connection was lost during this batch - not counted as a Flow block or as a failed batch. The run waits for the connection before the next batch; scenes still missing are made in pass 2.');" },
+  // a batch that lost the internet is not a Flow block (so no extra attempt and no stop for "still blocked")
+  { name: "internet lost is not a block", from: 'const blocked = fs.existsSync(path.join(DEBUG, "blocked-final.flag"));', to: 'const blocked = !globalThis.__netLost && fs.existsSync(path.join(DEBUG, "blocked-final.flag"));' },
+  // the batch upload to Drive is the background uploader's job now (the old synchronous upload stays when FLOW_SIDECAR=off)
+  { name: "upload after a batch = background uploader", from: "if (got > 0 && sub) quickUpload(sub);", to: "if (got > 0 && sub) { if (process.env.FLOW_SIDECAR !== 'off') globalThis.__uploadNow = true; else quickUpload(sub); }" },
+  // guard 5: the same error in every batch (lost login, wrong settings, prompt box not found) must not repeat for the whole step; lost internet does not count
+  { name: "stop after 2 failed batches in a row", from: "if (r.abort) { abortReason = r.abort; break; }", to: "if (r.abort) { abortReason = r.abort; break; }\n    if (got === 0 && r.code && !r.timedOut && !blocked && !globalThis.__netLost) { globalThis.__cloudFails = (globalThis.__cloudFails || 0) + 1; if (globalThis.__cloudFails >= 2) { console.log('::warning::run_shorts_cloud.js: 2 batches in a row ended with exit code ' + r.code + ' and made nothing (login, Flow settings or prompt box, see the batch log above) - stopping the batches, the other image providers make the rest.'); break; } } else if (!globalThis.__netLost) { globalThis.__cloudFails = 0; }" },
   // the long video's extra attempts: a batch that is still blocked with NO picture after its in-session retries waits 4-6 minutes (browsing), loads Flow
   // again and tries the same batch again (up to EXTRA times in the run, as far as the time budget allows) instead of ending the run
   { name: "extra attempts after a blocked batch", from: 'if (blocked && got === 0) { console.log("::warning::Flow is still blocked after all retries and made nothing, stopping the batches here"); break; }',
-    to: "if (blocked && got === 0) {\n      globalThis.__extraTries = (globalThis.__extraTries || 0) + 1;\n      if (globalThis.__extraTries > " + EXTRA + ") { console.log('::warning::Flow is still blocked after all retries and " + EXTRA + " extra attempts and made nothing, stopping the batches here'); break; }\n      const w = Math.round((4 + Math.random() * 2) * 60);\n      if (BUDGET_MS - (Date.now() - started) < w * 1000 + 12 * 60000) { console.log('::warning::Flow is still blocked and the time budget has no room for another attempt, stopping the batches here'); break; }\n      console.log('Flow is still blocked and made nothing: extra attempt ' + globalThis.__extraTries + ' of " + EXTRA + " after a ' + Math.round(w / 6) / 10 + ' min wait, Flow is loaded again');\n      const why2 = await pauseWatch(w);\n      if (why2) { abortReason = why2; break; }\n      reuse = false;\n      ci--;\n      continue;\n    }" }
+    to: "if (blocked && got === 0) {\n      globalThis.__extraTries = (globalThis.__extraTries || 0) + 1;\n      if (globalThis.__extraTries > " + EXTRA + ") { console.log('::warning::Flow is still blocked after all retries and " + EXTRA + " extra attempts and made nothing, stopping the batches here'); break; }\n      const w = Math.round((4 + Math.random() * 2) * 60);\n      if (BUDGET_MS - (Date.now() - started) < w * 1000 + 12 * 60000) { console.log('::warning::Flow is still blocked and the time budget has no room for another attempt, stopping the batches here'); break; }\n      console.log('Flow is still blocked and made nothing: extra attempt ' + globalThis.__extraTries + ' of " + EXTRA + " after a ' + Math.round(w / 6) / 10 + ' min wait, Flow is loaded again');\n      const why2 = await pauseWatch(w);\n      if (why2) { abortReason = why2; break; }\n      reuse = false;\n      ci--;\n      continue;\n    }" },
+  // live save + background upload + internet-lost helper, defined before main() starts
+  { name: "sidecar code", from: 'main().catch((e) => { console.log("::error::" + (e && e.stack || e)); process.exit(1); });', to: INJECT }
 ];
 for (const c of CHANGES) {
   const n = src.split(c.from).length - 1;
@@ -147,6 +199,19 @@ for (const c of CHANGES) {
     process.exit(1);
   }
   src = src.replace(c.from, () => c.to);
+}
+
+// Continuous internet / GitHub watch (net_gate.js, the same watcher the long video starts): logs every offline / online event to long_debug/net_state.json.
+// It stops by itself when this process is gone. NET_WATCH=off switches it off.
+if (process.env.NET_WATCH !== "off") {
+  try {
+    const nw = cp.spawn(process.execPath, ["net_gate.js", "watch"], { cwd: ROOT, stdio: "inherit", env: Object.assign({}, process.env, { NET_PARENT: String(process.pid), GITHUB_OUTPUT: "" }) });
+    nw.unref();
+    process.on("exit", () => {
+      try { nw.kill(); } catch (e) {}
+      try { cp.spawnSync(process.execPath, ["net_gate.js", "end"], { cwd: ROOT, stdio: "ignore" }); } catch (e) {}   // only a run that ends by itself gets here
+    });
+  } catch (e) { console.log("::warning::run_shorts_cloud.js: internet watcher not started: " + String(e && e.message).slice(0, 120)); }
 }
 
 // ---- Camoufox (FLOW_BROWSER=camoufox): the same shared-browser engine as the long landscape video (run_long_cloud.js + camoufox_host.js) ----
@@ -206,7 +271,7 @@ if (CAMOUFOX) {
 }
 console.log("run_shorts_cloud.js: Shorts batches on Flow Cloud with the DIRECT engine (typed prompts, no ZAPI extension; batches of " + process.env.SHORTS_CHUNK +
   ", " + process.env.FLOW_DELAY_MIN + "-" + process.env.FLOW_DELAY_MAX + " s between pictures, " + process.env.SHORTS_PAUSE_MIN + "-" + process.env.SHORTS_PAUSE_MAX +
-  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", in-session block waits " + process.env.FLOW_BLOCK_WAITS + " min, up to " + EXTRA + " extra attempts, same Flow tab for every batch, browser " + (CAMOUFOX ? "CAMOUFOX" : "Chromium") + ")");
+  " min between batches, type mode " + process.env.FLOW_TYPE_MODE + ", in-session block waits " + process.env.FLOW_BLOCK_WAITS + " min, up to " + EXTRA + " extra attempts, live save " + (process.env.FLOW_SIDECAR === "off" ? "off" : "on") + ", internet watch " + (process.env.NET_WATCH === "off" ? "off" : "on") + ", same Flow tab for every batch, browser " + (CAMOUFOX ? "CAMOUFOX" : "Chromium") + ")");
 
 const m = new Module(FILE, module);
 m.filename = FILE;
