@@ -7,13 +7,18 @@
 //   - every key has its own delay: common letter pairs are quicker, capitals / digits / punctuation slower, the first letter of a word a bit slower;
 //   - pauses: a short one between some words, longer ones after commas and full stops, and every 8-20 words a "thinking" pause of 1-3 s;
 //   - hesitation INSIDE a word: now and then (long words) it stops after 2-5 letters for a third of a second or more, then finishes the word;
+//   - SUDDEN STOPS (2026-12-17, long landscape video only): in about 6 of 10 prompts (random, not every prompt) the typing stops dead somewhere in the
+//     middle of the text, anywhere, also inside a word, for a random 1 to 10 seconds, then goes on. A prompt that gets stops gets 1 to 4 of them
+//     (about 35% one, 35% two, 22% three, 8% four), each at its own random place and with its own random wait. Only texts of 200 characters or more
+//     (the prompts, not the search words typed on the sites visited in the pauses). Switch: FLOW_TYPE_STOPS = auto (default: on when the run has
+//     LONG_BUDGET_MIN, which only the long landscape video workflow sets, so the Hindi Shorts are not changed) | on | off.
 //   - typos (2026-12-15: 0 to 5): each text gets its own number of typos, 0 to 5 (about 15% none, 20% one, 20% two, 20% three, 15% four,
 //     10% five), at random places (never in the first 3 characters). A typo hits a neighbouring key, sometimes one or two more letters follow,
 //     then it notices, waits, deletes with Backspace and types the right letters. maxTypos (default 5) is the upper limit; with maxTypos 1 the
 //     text gets exactly one;
 //   - at the end the focused box is read back; if it does not hold the exact text (a typo that was not removed, a dropped key, an editor that
 //     changed something) the box is emptied and the full text is inserted at once, so a wrong prompt is never sent.
-// typeText(page, text, { typos: true|false, maxTypos: 5, verify: true|false, log: true|false })
+// typeText(page, text, { typos: true|false, maxTypos: 5, verify: true|false, log: true|false, stops: true|false })
 // Needs only page.keyboard (Playwright). Throws only when the page is gone.
 const rand = (a, b) => a + Math.random() * (b - a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -35,6 +40,16 @@ async function focusedText(page) {
   }).catch(() => null);
 }
 
+// Are the sudden stops on for this call? (see the header: FLOW_TYPE_STOPS auto | on | off)
+function stopsWanted(o) {
+  if (o.stops === true) return true;
+  if (o.stops === false) return false;
+  const m = String(process.env.FLOW_TYPE_STOPS || "auto").trim().toLowerCase();
+  if (m === "on") return true;
+  if (m === "off") return false;
+  return !!String(process.env.LONG_BUDGET_MIN || "").trim();
+}
+
 async function typeText(page, text, opts) {
   const o = opts || {};
   const s = String(text);
@@ -54,6 +69,18 @@ async function typeText(page, text, opts) {
   }
   const typoAt = new Set();
   for (let guard = 0; typoAt.size < Math.min(target, eligible.length) && guard < 400; guard++) typoAt.add(eligible[Math.floor(Math.random() * eligible.length)]);
+
+  // Sudden stops: decided before typing starts. About 6 of 10 long texts get 1-4 stops at random places, each 1-10 s (never in the first or the
+  // last 10 characters). FLOW_TYPE_STOPS_SCALE only shortens the waits for tests.
+  const stopAt = new Map();
+  if (stopsWanted(o) && s.length >= 200 && Math.random() < 0.6) {
+    const sc = parseFloat(process.env.FLOW_TYPE_STOPS_SCALE);
+    const scale = Number.isFinite(sc) && sc >= 0 ? sc : 1;
+    const r = Math.random();
+    const n = r < 0.35 ? 1 : r < 0.7 ? 2 : r < 0.92 ? 3 : 4;
+    for (let guard = 0; stopAt.size < n && guard < 200; guard++) stopAt.set(Math.floor(rand(10, s.length - 10)), Math.round(rand(1000, 10000) * scale));
+  }
+  let stopMs = 0, stopsDone = 0;
 
   const delayFor = (p, ch) => {
     let d = st.base * st.tempo * st.mult * (1 + gauss() * 0.35);
@@ -107,6 +134,9 @@ async function typeText(page, text, opts) {
     if (wc) wordPos++;
     if (i === s.length - 1) break;
 
+    // a sudden stop in the middle of the text (see the header): the hands leave the keyboard for 1-10 s
+    if (stopAt.has(i)) { const w = stopAt.get(i); stopMs += w; stopsDone++; await sleep(w); }
+
     let d = delayFor(prev, ch);
     prev = ch;
     if (inWord && wc && wordPos === hesitateAt) d += rand(300, 900); // stops in the middle of a word
@@ -135,8 +165,8 @@ async function typeText(page, text, opts) {
     }
   }
   const ms = Date.now() - t0;
-  if (o.log !== false) console.log("Human typing: " + s.length + " characters in " + Math.round(ms / 1000) + " s, " + typos + " typo(s) corrected" + (replaced ? ", box replaced by the full text" : ""));
-  return { ms, typos, replaced };
+  if (o.log !== false) console.log("Human typing: " + s.length + " characters in " + Math.round(ms / 1000) + " s, " + typos + " typo(s) corrected" + (stopsDone ? ", " + stopsDone + " sudden stop(s) of 1-10 s (" + Math.round(stopMs / 1000) + " s in total)" : "") + (replaced ? ", box replaced by the full text" : ""));
+  return { ms, typos, replaced, stops: stopsDone, stopMs };
 }
 
 module.exports = { typeText };
