@@ -9,5 +9,13 @@
   "package_file": "01-paani-ki-dhaar.json",
   "attempts": 0,
   "made_at": "2026-12-11T07:32:02Z",
-  "run_id": "48736266566"
+  "run_id": "48736266566",
+  "post_ids": {
+    "YouTube": "6b2356f4f2e4ce8c6e591522",
+    "Instagram": "6b2356f5f2e4ce8c6e591523",
+    "Facebook": "6b2356f6f2e4ce8c6e5916c0"
+  },
+  "posted_at": "2026-12-17T03:28:51Z",
+  "errors": [],
+  "warnings": []
 }
