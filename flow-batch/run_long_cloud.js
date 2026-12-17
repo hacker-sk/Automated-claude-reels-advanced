@@ -44,6 +44,7 @@ const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
 const Module = require("module");
+require("./flow_guard"); // stop after repeated blocks, save each image at once (see flow_guard.js); must load before anything is compiled or started
 
 const ROOT = __dirname;
 const FILE = path.join(ROOT, "run_long_laptop.js");

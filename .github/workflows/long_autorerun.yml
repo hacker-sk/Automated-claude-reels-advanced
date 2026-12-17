@@ -4,8 +4,8 @@ name: Long Landscape Auto Resume
 # re-run in the SAME run (gh run rerun --failed). The re-run waits in the queue until the laptop runner is online again, copies the images that
 # are already on Google Drive and on the laptop back, and makes only the missing ones, so it continues where the run was cut off.
 #   Cause 1: the Flow job was lost midway (laptop runner or GitHub connection lost, job ended before its last step) -> re-run at once.
-#   Cause 2: the job finished but images are still missing after all Flow retries ("unusual activity") -> re-run after a pause
-#            (LONG_AUTO_RERUN_DELAY_MIN, default 15). Switch this cause off with the variable LONG_AUTO_RERUN_BLOCKED = off.
+#   Cause 2: the job finished but images are still missing ("unusual activity") -> NOT re-run (2026-12-17: a blocked run stays stopped,
+#            start it by hand). The variable LONG_AUTO_RERUN_BLOCKED = on brings the old re-run back.
 # Never re-runs a run that was cancelled by hand, or when prepare / make / upload failed (only the flow job counts).
 # Limit: LONG_AUTO_RERUN_MAX attempts in total (default 6). Switch everything off with the variable LONG_AUTO_RERUN = off.
 
@@ -31,7 +31,7 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           MAX: ${{ vars.LONG_AUTO_RERUN_MAX || '6' }}
-          BLOCKED_RERUN: ${{ vars.LONG_AUTO_RERUN_BLOCKED || 'on' }}
+          BLOCKED_RERUN: ${{ vars.LONG_AUTO_RERUN_BLOCKED || 'off' }}
           BLOCKED_DELAY_MIN: ${{ vars.LONG_AUTO_RERUN_DELAY_MIN || '15' }}
         run: |
           set -euo pipefail
