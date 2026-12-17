@@ -67,6 +67,31 @@ if (process.env.FLOW_KEEP_FLOW_TAB === "1" && String(process.env.FLOW_LAUNCH || 
     p.goto = async (url, o) => (/^about:blank/.test(String(url || "")) ? null : realGoto(url, o));
   }
 
+  // Direct mode: when the first load of Flow stays on the start page, project_rotation.js opens or creates a project.
+  function openProjectAfterLoad(p) {
+    if (process.env.FLOW_ENGINE !== "direct") return;
+    const realGoto = p.goto.bind(p);
+    let done = false;
+    p.goto = async (url, o) => {
+      const r = await realGoto(url, o);
+      if (done || !FLOW_HOST.test(String(url || ""))) return r;
+      done = true;
+      try {
+        await sleep(8000);
+        if (FLOW_TAB.test(p.url()) || /accounts\.google\.com/.test(p.url())) return r;
+        const skip = p.getByRole("button", { name: /^skip$/i }).first();
+        if (await skip.isVisible().catch(() => false)) await skip.click({ timeout: 3000 }).catch(() => {});
+        console.log("Flow tab keeper: still on the Flow start page - opening a project with project_rotation.js");
+        await require("./project_rotation").maybeRotate(p, require("./human"));
+        // a project opened by sending a prompt makes one extra image: let it arrive before the first real prompt
+        if (FLOW_TAB.test(p.url())) await sleep(60000);
+      } catch (e) {
+        console.log("::warning::Flow tab keeper: opening a project failed: " + String(e && e.message).slice(0, 140));
+      }
+      return r;
+    };
+  }
+
   // Goto rules of a Flow page that continues in a known project: skipFirst = the first load of Flow is skipped (tab already there);
   // every other goto of the Flow start page (a block retry) goes to the project instead.
   function wireGoto(page, base, skipFirst) {
@@ -154,6 +179,7 @@ if (process.env.FLOW_KEEP_FLOW_TAB === "1" && String(process.env.FLOW_LAUNCH || 
       const p = await inner(...a);
       protect(p);
       track(p);
+      openProjectAfterLoad(p);
       return p;
     };
     return ctx;
