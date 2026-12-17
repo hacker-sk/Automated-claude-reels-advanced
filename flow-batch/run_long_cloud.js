@@ -27,8 +27,9 @@
 // If the pause command is not found in run_long_laptop.js this only logs a warning and the pauses are plain waits.
 //
 // Differences to the old laptop settings (all fixed here, nothing in the workflow or the repository variables changes them):
-//   - batches of 5 images (2026-12-14, was 20: Flow blocked the account with "unusual activity" after ~15 images in 10 minutes; the last batch
-//     makes whatever is left, e.g. 2), not 26;
+//   - batches of RANDOM size, 2 to 7 images (2026-12-17, long_random_batches.js; FLOW_BATCH_MIN / FLOW_BATCH_MAX change the range,
+//     FLOW_RANDOM_BATCH=off goes back to fixed batches of 5). Before: fixed batches of 5 (2026-12-14, was 20: Flow blocked the account with
+//     "unusual activity" after ~15 images in 10 minutes; the last batch makes whatever is left), not 26;
 //   - the "random delay" between two images of a batch is 45 to 90 seconds (2026-12-14, was 5-15 s; the laptop used 5-15). Speed does not
 //     matter for this video, finishing all images does. (Extension engine: the browser stays on the Flow tab during these delays, because the
 //     extension works on the active tab. Direct engine: waits of a minute or more are spent browsing in a temporary tab.)
@@ -59,6 +60,7 @@ const DIRECT = ENGINE === "direct";
 const CAMOUFOX = String(process.env.FLOW_BROWSER || "").trim().toLowerCase() === "camoufox";
 const SHARED = CAMOUFOX && String(process.env.CAMOUFOX_SHARED || "1").trim() !== "0";
 const WHERE = process.env.FLOW_NO_EXT === "1" ? "on the home LAPTOP" : "on the VM";
+const RANDOM_BATCH = String(process.env.FLOW_RANDOM_BATCH || "on").trim().toLowerCase() !== "off";
 if (CAMOUFOX && !DIRECT) {
   console.error("::error::run_long_cloud.js: FLOW_BROWSER=camoufox needs the direct image engine (FLOW_ENGINE=direct or image_engine.txt = direct): the ZAPI extension cannot run in Firefox.");
   process.exit(1);
@@ -76,6 +78,9 @@ const CHANGES = [
   { name: "delay minimum 45 s", from: 'FLOW_DELAY_MIN: "5",', to: 'FLOW_DELAY_MIN: "45",' },
   { name: "delay maximum 90 s", from: 'FLOW_DELAY_MAX: "15",', to: 'FLOW_DELAY_MAX: "90",' }
 ];
+// Random batch sizes (long_random_batches.js, 2026-12-17): its patches are appended to the list run_long_laptop.js applies to run_long.js in memory.
+// FLOW_RANDOM_BATCH=off -> not hooked in, fixed batches of 5.
+if (RANDOM_BATCH) CHANGES.push({ name: "random batch sizes (hook)", from: '], "run_long.js");', to: '].concat(require("./long_random_batches.js")), "run_long.js");' });
 // Direct engine: every batch runs run_flow_direct.js instead of the extension script (same -r preloads: signed-in browser, same Flow tab),
 // plus human_type_preload.js, which makes its typing human (human_type.js).
 if (DIRECT) CHANGES.push({ name: "direct engine (no extension)", from: '"./flow_tab_keep.js", "run_flow_patched_long.js"]', to: '"./flow_tab_keep.js", "-r", "./human_type_preload.js", "run_flow_direct.js"]' });
@@ -150,7 +155,7 @@ if (CAMOUFOX && SHARED) {
   src = src.split(A).join('"./camoufox_session.js"');
   console.log("run_long_cloud.js: CAMOUFOX browser - " + n + " batch preload(s) use_profile_session.js -> camoufox_session.js (every batch starts its own Camoufox)");
 }
-console.log("run_long_cloud.js: laptop engine " + WHERE + " (batches of 5, 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)") + " | browser: " + (CAMOUFOX ? (SHARED ? "CAMOUFOX (Firefox), one shared browser" : "CAMOUFOX (Firefox), one browser per batch") : "Chromium/Chrome"));
+console.log("run_long_cloud.js: laptop engine " + WHERE + " (" + (RANDOM_BATCH ? "random batches of " + (process.env.FLOW_BATCH_MIN || "2") + "-" + (process.env.FLOW_BATCH_MAX || "7") + " images" : "batches of 5") + ", 45-90 s between images, random 2-6 min pause with human-like browsing, same Flow session for every batch) | image engine: " + (DIRECT ? "DIRECT (Flow's own prompt box, human typing, no ZAPI extension in the browser; type mode " + process.env.FLOW_TYPE_MODE + ")" : "extension (ZAPI FLOW)") + " | browser: " + (CAMOUFOX ? (SHARED ? "CAMOUFOX (Firefox), one shared browser" : "CAMOUFOX (Firefox), one browser per batch") : "Chromium/Chrome"));
 
 const m = new Module(FILE, module);
 m.filename = FILE;
