@@ -13,6 +13,7 @@
 // a warning is printed and the engine runs as it is.
 const Module = require("module");
 const path = require("path");
+require("./flow_guard"); // stop after repeated blocks + placeholder image filter
 
 const TARGET = path.resolve(__dirname, "run_flow_direct.js");
 const EDITS = [
