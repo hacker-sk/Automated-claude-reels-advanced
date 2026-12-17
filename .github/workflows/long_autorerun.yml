@@ -4,8 +4,10 @@ name: Long Landscape Auto Resume
 # re-run in the SAME run (gh run rerun --failed). The re-run waits in the queue until the laptop runner is online again, copies the images that
 # are already on Google Drive and on the laptop back, and makes only the missing ones, so it continues where the run was cut off.
 #   Cause 1: the Flow job was lost midway (laptop runner or GitHub connection lost, job ended before its last step) -> re-run at once.
-#   Cause 2: the job finished but images are still missing ("unusual activity") -> NOT re-run (2026-12-17: a blocked run stays stopped,
-#            start it by hand). The variable LONG_AUTO_RERUN_BLOCKED = on brings the old re-run back.
+#   Cause 2: flow_guard.js stopped the run after 3 "unusual activity" blocks in a row (job "flow" = laptop or "flow_cloud" = cloud) -> wait a
+#            random 20 to 45 min, then re-run. Not when a newer run of the video was started meanwhile. Range: variables
+#            LONG_BLOCK_RESTART_MIN / LONG_BLOCK_RESTART_MAX (minutes). Switch off with LONG_BLOCK_RESTART = off.
+#   Cause 3: images are still missing without that stop -> NOT re-run. The variable LONG_AUTO_RERUN_BLOCKED = on brings the old re-run back.
 # Never re-runs a run that was cancelled by hand, or when prepare / make / upload failed (only the flow job counts).
 # Limit: LONG_AUTO_RERUN_MAX attempts in total (default 6). Switch everything off with the variable LONG_AUTO_RERUN = off.
 
@@ -33,13 +35,41 @@ jobs:
           MAX: ${{ vars.LONG_AUTO_RERUN_MAX || '6' }}
           BLOCKED_RERUN: ${{ vars.LONG_AUTO_RERUN_BLOCKED || 'off' }}
           BLOCKED_DELAY_MIN: ${{ vars.LONG_AUTO_RERUN_DELAY_MIN || '15' }}
+          STOP_RESTART: ${{ vars.LONG_BLOCK_RESTART || 'on' }}
+          STOP_MIN: ${{ vars.LONG_BLOCK_RESTART_MIN || '20' }}
+          STOP_MAX: ${{ vars.LONG_BLOCK_RESTART_MAX || '45' }}
         run: |
           set -euo pipefail
           if [ "$ATTEMPT" -ge "$MAX" ]; then
             echo "::warning::Attempt $ATTEMPT of $MAX used, no more automatic re-runs. Run it by hand or raise LONG_AUTO_RERUN_MAX."
             exit 0
           fi
-          JOBS="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
+          JOBS="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")"
+          # Was the run stopped by the 3-block guard? Its message is in the log of the failed Flow job (laptop or cloud).
+          STOPPED=no
+          for ID in $(echo "$JOBS" | jq -r '.jobs[] | select((.name=="flow" or .name=="flow_cloud") and .conclusion=="failure") | .id'); do
+            for TRY in 1 2 3 4 5; do
+              if gh api "repos/$REPO/actions/jobs/$ID/logs" > flow.log; then break; fi
+              sleep 20
+            done
+            if grep -qE "blocks in a row: stopping the whole run|Run already stopped after repeated blocks" flow.log; then STOPPED=yes; fi
+          done
+          if [ "$STOPPED" = "yes" ]; then
+            echo "Cause: stopped after repeated 'unusual activity' blocks."
+            if [ "$STOP_RESTART" = "off" ]; then echo "Restart after a block stop is switched off."; exit 0; fi
+            WAIT=$((STOP_MIN * 60 + RANDOM % ((STOP_MAX - STOP_MIN) * 60 + 1)))
+            echo "::notice::Restarting in $((WAIT / 60)) min $((WAIT % 60)) s (attempt $((ATTEMPT + 1)) of $MAX)."
+            sleep "$WAIT"
+            NEWEST="$(gh api "repos/$REPO/actions/workflows/long_landscape.yml/runs?per_page=1" --jq '.workflow_runs[0].id')"
+            NOW="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '"\(.run_attempt) \(.status)"')"
+            if [ "$NEWEST" != "$RUN_ID" ] || [ "$NOW" != "$ATTEMPT completed" ]; then
+              echo "A newer run exists or this run was already re-run by hand: nothing to do."
+              exit 0
+            fi
+            gh run rerun "$RUN_ID" --repo "$REPO" --failed
+            echo "Re-run requested."
+            exit 0
+          fi
           FLOW="$(echo "$JOBS" | jq -r '[.jobs[] | select(.name=="flow")][0].conclusion // "none"')"
           CHECK="$(echo "$JOBS" | jq -r '[.jobs[] | select(.name=="flow") | .steps[] | select(.name=="Check that every image exists")][0].conclusion // "none"')"
           echo "flow job: $FLOW, image check step: $CHECK, attempt $ATTEMPT of $MAX"
