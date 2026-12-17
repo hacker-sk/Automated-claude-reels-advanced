@@ -45,6 +45,11 @@ name: Hindi Shorts
 #   RETRY SYSTEM OF THE LONG VIDEO (2026-12-16): in-session block waits 4-8 min, up to 10 extra attempts after a blocked batch with no picture
 #   (run_shorts_cloud.js), and a SECOND PASS in a fresh browser for the scenes that are still missing after pass 1 (shorts_retry.js plan / merge
 #   around a second run of run_shorts_cloud.js). Job limit 360 min: pass 1 up to 205 min, pass 2 up to 115 min.
+#   LIVE SAVE + DRIVE + INTERNET WATCH (2026-12-16, like the long video): every finished picture is copied into shorts_keep/final within about 5 seconds
+#   and uploaded to Google Drive in the background about every 45 seconds (pass 1; needs RCLONE_CONF, folder shorts-<run id>-<attempt> next to the
+#   laptop job's). After the second pass the merged set gets the checked Drive upload and the artifact. net_gate.js watches GitHub and Flow every
+#   10 seconds (long_debug/net_state.json in the flow-debug artifact); a batch that lost the internet is not counted as a Flow block or a failed
+#   batch. The make job reads the Drive folder first and the artifact on top of it.
 #   PACKAGE KEY flow_cloud (all fields optional; jobs/package.json, or the pasted package of a manual run):
 #     "flow_cloud": { "engine": "direct" | "extension", "browser": "camoufox" | "chromium", "network": "phone" | "direct",
 #                     "model": "Nano Banana 2.1", "aspect": "3:4", "batch": 5,
@@ -448,7 +453,7 @@ jobs:
   # of this file. Camoufox + the phone's Tailscale IP is the same setup as the long landscape video (job flow_cloud of long_landscape.yml).
   # engine "extension" keeps the old ZAPI extension way (Chromium only).
   # Like the long video: pass 1 (205 min budget), then a SECOND PASS in a fresh browser for the scenes still missing (115 min budget). The job
-  # limit is 360 minutes, the most GitHub-hosted runners allow.
+  # limit is 360 minutes, the most GitHub-hosted runners allow. Finished pictures are saved live and uploaded to Drive in the background (pass 1).
   # ---------------------------------------------------------------------------------------------------------------------------------
   flow:
     name: Flow Cloud (GitHub VM)
@@ -640,6 +645,25 @@ jobs:
           TS_EXIT_NODE: ${{ vars.TS_EXIT_NODE }}
         run: bash flow-batch/phone_exit.sh
 
+      # rclone for the Drive upload (the background upload during pass 1 and the checked upload at the end). Without RCLONE_CONF nothing is uploaded.
+      - name: Get rclone (for the Google Drive upload)
+        continue-on-error: true
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then echo "RCLONE_CONF is not set - rclone is not needed"; exit 0; fi
+          curl -fsSL -o /tmp/rclone-flow.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone-flow.zip -d /tmp/rclone-flow
+          RC="$(find /tmp/rclone-flow -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Drive folder name for this run
+        id: sub
+        run: echo "name=shorts-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
       # PASS 1. DIRECT engine (default): the same engine and settings as the long landscape video. Camoufox (default): the run starts its own browser
       # host inside this xvfb display. Chromium: ensure_browser.js and the run must be in the SAME xvfb-run.
       - name: Run Flow Cloud, direct engine, pass 1 (typed prompts, batches, pauses, one Flow tab)
@@ -664,9 +688,13 @@ jobs:
           SHORTS_CHUNK: ${{ steps.fs.outputs.chunk || vars.SHORTS_CHUNK || '5' }}
           SHORTS_PAUSE_MIN: ${{ steps.fs.outputs.pause_min || vars.SHORTS_PAUSE_MIN || '2' }}
           SHORTS_PAUSE_MAX: ${{ steps.fs.outputs.pause_max || vars.SHORTS_PAUSE_MAX || '6' }}
-          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
+          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '600' }}
           SHORTS_BATCH_LIMIT_MIN: ${{ vars.SHORTS_BATCH_LIMIT_MIN || '60' }}
           SHORTS_BUDGET_MIN: ${{ vars.SHORTS_BUDGET_MIN || '205' }}
+          # Live save + background Drive upload of pass 1 (run_shorts_cloud.js): folder gdrive:<DRIVE_FOLDER or FlowBatch>/<SHORTS_DRIVE_SUB>.
+          SHORTS_DRIVE_SUB: ${{ steps.sub.outputs.name }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
           # Private empty home folder for this step (same as the long landscape job). The Camoufox download lives in it too.
           HOME: ${{ github.workspace }}/flow-batch/home
           USERPROFILE: ${{ github.workspace }}/flow-batch/home
@@ -703,6 +731,8 @@ jobs:
           rm -rf shorts_keep_pass1
           mv shorts_keep shorts_keep_pass1
 
+      # Pass 2 has no SHORTS_DRIVE_SUB / RCLONE_CONF on purpose: its pictures carry retry numbers (scene_01 = the first missing scene), so they must
+      # not be uploaded under those names. The merged set gets the Drive upload below.
       - name: Run Flow Cloud, direct engine, pass 2 (fresh browser, only the missing scenes)
         id: pass2
         if: always() && steps.plan.outputs.missing != '' && steps.plan.outputs.missing != '0'
@@ -725,7 +755,7 @@ jobs:
           SHORTS_CHUNK: ${{ steps.fs.outputs.chunk || vars.SHORTS_CHUNK || '5' }}
           SHORTS_PAUSE_MIN: ${{ steps.fs.outputs.pause_min || vars.SHORTS_PAUSE_MIN || '2' }}
           SHORTS_PAUSE_MAX: ${{ steps.fs.outputs.pause_max || vars.SHORTS_PAUSE_MAX || '6' }}
-          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '5' }}
+          SHORTS_NET_WAIT_MIN: ${{ vars.SHORTS_NET_WAIT_MIN || '600' }}
           SHORTS_BATCH_LIMIT_MIN: ${{ vars.SHORTS_BATCH_LIMIT_MIN || '60' }}
           SHORTS_BUDGET_MIN: "115"
           HOME: ${{ github.workspace }}/flow-batch/home
@@ -775,6 +805,18 @@ jobs:
           sed -i 's/"timeoutMinutes": *[0-9]*/"timeoutMinutes": 10/' config.json
           xvfb-run -a --server-args="-screen 0 1440x900x24" node run_shorts_flow.js
 
+      # The checked Drive upload of the final set (after the second pass and the merge). Without RCLONE_CONF or rclone it only warns; the artifact below
+      # still carries the pictures to the make job.
+      - name: Upload the images to Google Drive (and check the copy)
+        id: drive
+        if: always()
+        continue-on-error: true
+        working-directory: flow-batch
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+        run: node drive_upload.js "${{ steps.sub.outputs.name }}"
+
       - name: Save refreshed Flow Cloud session
         if: always() && hashFiles('flow-batch/session/cookies.json') != ''
         uses: actions/cache/save@v4
@@ -813,6 +855,7 @@ jobs:
           path: |
             flow-batch/downloads/rejected
             flow-batch/debug
+            flow-batch/long_debug
           if-no-files-found: ignore
           retention-days: 3
 
@@ -869,10 +912,10 @@ jobs:
           name: flow-prep
           path: flow_in/prep
 
-      # Pulled whenever the laptop job ran, even if it failed or the runner was lost: every finished batch is already on Drive
-      # (the folder name is the same one the laptop job uses). A missing folder is not an error.
-      - name: Get Flow Laptop images from Google Drive
-        if: needs.flow_laptop.result != 'skipped'
+      # Pulled whenever a Flow job ran (laptop or cloud), even if it failed or the runner was lost: every finished batch is already on Drive
+      # (the folder name is the same one the Flow job uses). A missing folder is not an error. The artifact below is downloaded on top of it.
+      - name: Get Flow images from Google Drive
+        if: needs.flow_laptop.result != 'skipped' || needs.flow.result != 'skipped'
         continue-on-error: true
         env:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
