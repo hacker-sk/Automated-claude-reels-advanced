@@ -38,6 +38,19 @@ Do NOT write reference_sheets, refs, ref_note, cf, cf_looks or a negative: they 
 - Text length: the merged Flow-format text of a scene is warned about above 3500 characters; keep scenes to about 500 to 1400 characters of plain description (PICTURES FOR THE PAID PROVIDERS in `rules_common.md`). Qwen mode words (TOON, FAST, QUALITY) do not apply here.
 - SHAPE: the ONE ART STYLE sentence in `rules_common.md` says 'square frame'. When gemini_ratio is not square, `gemini_grid.py` changes the words 'square frame' (and 'square 1:1') to the real panel shape, for example '4:5 portrait frame', in every scene text before the sheets are built, and the log says in how many scenes it did so. Write the style sentence as `rules_common.md` gives it; do not edit it by hand for 4:5. Never write the picture shape in a scene's own fields: write the framing as usual, with the subject placed for a portrait picture (a little more room above and below than left and right).
 
+## PROMPT RULES TO CUT THINKING TOKENS
+
+Hidden thinking tokens cost money (about $3 per 1M, see "gemini_thinking" above). Write every scene prompt so that the model has as little as possible to work out before drawing:
+
+1. thinkingLevel "minimal" first: the "gemini_thinking" key is left out so the code sends "minimal". Even a short prompt makes extra thoughts when the level is on medium or high, so never raise it without the user's word or a graded layout failure.
+2. Be explicit, not abstract: name exact colours, objects and positions, never poetic or open-ended ideas. Write "a red coffee mug on a wooden table, morning sunlight", not "a cozy, nostalgic morning vibe that evokes warmth".
+3. Avoid multi-step spatial logic where the scene does not need it: many interacting characters, complex perspective rules, or strict left-to-right ordering and counting make the model reason through the composition. This is NOT a ban: when a scene truly needs several interacting characters or a particular arrangement, write it, but only then, and keep it as simple as the scene allows (few characters, one clear placement for each). Never use it just for decoration.
+4. Keep any text inside the picture short and simple: 1 to 3 short words in quotes at most. Long paragraphs, curved lettering and multi-line signs trigger heavy layout planning; add such text later in the edit instead.
+5. Never ask the model to brainstorm or solve a problem: no "design a clever infographic explaining..." and no "create a visual metaphor for...". Decide the idea yourself and write down what is shown.
+6. State style and framing up front and directly (for example "flat vector illustration, white background, centred" in the words of the package's own art style), so the model does not deliberate over artistic choices.
+
+After a run, the thinking tokens of every sheet are in the log; if they are clearly above zero, say so and name which of these rules the prompts broke.
+
 ## REEL LAYOUT (how the picture sits in the 1080 x 1920 reel)
 
 - Code: `pipeline/look_patch.py`. The shape of the picture window comes from the package key "gemini_ratio" (or "frame_ratio" when the user wants a window shape different from the generated pictures).
@@ -71,3 +84,4 @@ In batch mode the same debug files are saved on Drive under `<record>/report` an
 3. No scene needs a subject to cross the edge of its panel.
 4. No key from another provider (cf_looks, reference_sheets, flow_cloud, negative) is in the package.
 5. The reply says how many sheets and requests the package makes (scenes divided by panels per sheet, rounded up), how many spare grey panels the last sheet has, and which gemini_mode it uses.
+6. The scene prompts follow PROMPT RULES TO CUT THINKING TOKENS (explicit, no brainstorming, short in-picture text, multi-character spatial logic only where the scene needs it).
