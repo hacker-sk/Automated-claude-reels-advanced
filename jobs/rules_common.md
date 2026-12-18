@@ -1,12 +1,12 @@
 # Rules for EVERY Hindi Shorts package (read first, every time)
 
-This file holds only the rules that apply to every package, whatever makes the pictures. Picture writing rules are in `rules_pictures.md`; what is different for each image provider is in that provider's own file (see the routing note in the `_instructions` key of `package.json`).
+This file holds the rules that apply to every package, whatever makes the pictures: the story side, the shared look of the pictures, and how to write picture prompts for the PAID providers. Picture rules for the weak (open-weight and free) image models, with their render failure guards, live inside their own provider files (`rules_qwen_modal.md` and `rules_cloudflare.md`). What is different for each image provider is in that provider's own file (see the routing note in the `_instructions` key of `package.json`). There is no separate pictures file and no separate free-providers file.
 
 Never write into these files anything about one story, one run or one scene, and never a one-off request from chat (a custom length, scene count, style, mode, song or prompt) or a lesson with story names or scene numbers: those apply to that package only. Change a rule file only when the user asks to change the rules, and then write the rule in general words; the history is in git. Where the docstring at the top of `pipeline/package.py` or any other doc differs, these files win; the renderer logic is documented at the top of `pipeline/image_fields.py`, `pipeline/image_mode.py`, `pipeline/qwen_modal.py` and `pipeline/gemini_grid.py`. There are no progress or notes files in this repo, so do not look for or write any.
 
 ## READ FIRST
 
-`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. Before writing a package, read this file, `rules_pictures.md` and the provider file once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
+`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. Before writing a package, read this file and the ONE provider file of the package's image_mode once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
 
 ## PACKAGE FIELDS
 
@@ -57,7 +57,50 @@ The goal is an entertaining reel that gets reach on Instagram, with good-looking
 
 For every picture first decide what the line REALLY means and what the viewer must understand or feel at that point, then choose one concrete, visible moment that carries that meaning, with real logic behind it. Do not draw the words literally when the literal picture says something else. Example: the line 'water is so soft, yet it cuts iron and cement like butter' means high-pressure water used as a cutting tool, so the picture shows a worker running a water-jet cutting machine, a thin bright jet slicing a thick steel plate or a concrete block with a clean cut edge and spray, and not a stream of water pouring over iron. In the same way a saying, a feeling, a comparison or an idea becomes a concrete moment of the story (a person doing something, a reaction, a place, an object being used), never a stock fist, face or symbol; a symbol or metaphor is added only when it carries the real meaning. Use the narration before and after the line to decide who is there and where. Use a new picture for every twist, reveal, new character and new key word to keep the story rich and moving.
 
-CONSISTENCY: one art style for the whole reel (see ONE ART STYLE in `rules_pictures.md`), the same characters wherever they return, the same places and things wherever they return. Decide each returning character's look (age, body, face features, hair or head-cloth, clothes with one color per garment, one marker such as a cap or a bag) and each returning place's or object's look (material, colors) in chat, and paste the same short description into every scene prompt where it returns, in the same words; if a home is shown as a cement house it is that same cement house every time. Never write 'the same man' or 'as before'. Change a look only when the story itself changes it.
+CONSISTENCY: one art style for the whole reel (see ONE ART STYLE below), the same characters wherever they return, the same places and things wherever they return. Decide each returning character's look (age, body, face features, hair or head-cloth, clothes with one color per garment, one marker such as a cap or a bag) and each returning place's or object's look (material, colors) in chat, and paste the same short description into every scene prompt where it returns, in the same words; if a home is shown as a cement house it is that same cement house every time. Never write 'the same man' or 'as before'. Change a look only when the story itself changes it.
+
+## PICTURES FOR EVERY PROVIDER
+
+These rules are the same for every image provider, paid or weak.
+
+### ONE ART STYLE
+
+There is exactly ONE art style for every story and every provider; there are no presets and no mood, genre or mode variants. In EVERY package write "art_style": "storybook" and image_defaults.style = this sentence, word for word (the merge puts it last in every scene):
+
+"Warm hand-drawn 2D storybook cartoon with clean dark ink outlines, smooth cel-shaded color with smooth gradient shading, rich saturated colors, a clear key light with gentle rim light on the edges, the far background blurred out of focus, picture filling the whole square frame"
+
+It describes only how the picture is rendered. It never names characters, figures, faces, bodies or any subject, so a picture of an animal, an object or a place does not get a person in it; who and what is in each picture is written only in that scene's own fields. It names no time of day and no light color: colors and light come from each scene's setting and light fields. Do not edit this sentence per story. (The word "square" in it is an open point for the Flow providers and for a gemini_ratio other than 1:1; see their files.)
+
+USER-GIVEN ART STYLE IS A ONE-TIME OVERRIDE: when the user gives a new art style (a reference image or a written description) or tells you to write the prompts in a new art style, write that package's prompts and image_defaults.style in the user's art style and do not use the sentence above for that package. The request is for that one package only: never swap the new style into the code, into settings files or into these rule files, and never overwrite the sentence stored here; the next package goes back to it. Save the user's style for reuse only when the user explicitly says to save it, and then only in the place the user names. The guards of a weak provider's file (Qwen, Cloudflare and the free providers) still apply with a user-given style; only the wording that would fight the user's style is dropped.
+
+### INDIAN AUDIENCE AND SKIN TONE (the user's standing choices)
+
+The viewers are Indian, so every person is drawn with Indian looks: Indian face features and hair, and Indian everyday clothes that fit the role and the season (kurta, dhoti, saree, dupatta, salwar, topi, turban, shawl, woollen sweater with a muffler in winter, rubber slippers), with a mustache on a man where it suits him. Every place, object and event comes from Indian life (a chai stall or cart, a mohalla or village lane, a courtyard with a charpai, a village well, a temple step, a railway platform, a rolling-shutter shop, a steel almirah, a steel tea glass or tiffin, a brass lota, a cycle rickshaw, a flat concrete roof with a water tank, a wooden gate, a dal-roti meal), never a generic foreign-looking place (cafe terrace, rooftop party, park bench under a lamp post, suburban house).
+
+SKIN TONE: write the skin of every human figure as bright, fair skin with a warm peach tone (for example 'smooth unlined fair skin with a warm peach tone'), in the same words every time the figure returns; never write brown, chocolate, dark, tan or dusky skin words for a person, and keep warm brown only for objects, wood and clothes, unless the story itself names another skin tone.
+
+EFFORT: for every line decide in the plan what it really means and pick a specific Indian place and object that carry that meaning, a different one from the picture before; never a run of plain face close-ups, and never a picture that could belong to any story. After writing, reread each picture against its own line and replace any that is generic.
+
+### LIGHT AND SHOTS
+
+LIGHT IS NOT FIXED: a golden-hour sun with an amber sky and a gold rim is one possible light, not the default of the style. Choose the light of every picture from the time of day and the place of that moment in the story (clear daylight, bright morning, overcast, workshop or room light, a lamp, dusk, night with a moon, a phone glow) and let it change as the story moves, so a reel is not lit the same way in every picture. Never copy the light of a reference picture into other scenes; take only the look of the characters, the objects and their placing. Change the shot size at least every second picture (close on a face, medium, medium-wide, wide establishing, low angle, raised angle) and change the part of the place with it; never repeat a framing sentence in two pictures in a row.
+
+### POSITIVE WORDS, NO TEXT
+
+Write only what is visible, in positive words. The models draw writing very well, so a signboard, banner, book page, phone screen or letter WOULD show text: write such an object only as 'a signboard with simple scribbled lines' and never ask for words, letters, numbers or logos (the renderer adds the captions). Soften only what is really graphic; show a hard beat by what is left behind. No real people, brands, nudity or gore.
+
+## PICTURES FOR THE PAID PROVIDERS (Gemini paid API, Flow Laptop, Flow Cloud)
+
+These providers (image_mode "gemini_paid", "flow", "flow_cloud") are paid, high-quality models. They follow a plain description well and draw clean anatomy, objects and styles by themselves, so the weak-model render failure guards, the AUDIT, the count lines, the foreground lines and the banned-word lists of `rules_qwen_modal.md` and `rules_cloudflare.md` do NOT apply to them and must not be used to build a paid package.
+
+How to write a paid prompt:
+
+1. Describe in natural prose what the picture shows: who or what is there, what is happening, where, in what light and mood, as a director would brief an artist. Keep the fields (framing, characters, action, setting, light, mood; the renderer merges them into one text), one clear subject and action per picture.
+2. Keep the ONE ART STYLE sentence in image_defaults.style, the Indian audience and skin tone choices, a light that fits each picture, a varied shot size, positive words only and no writing in the picture (all above).
+3. CONSISTENCY still matters, because these models have no memory between pictures: paste each returning character's, place's and object's look in the same words in every picture where it returns (age, build, face, hair, clothes and colors), including pictures that land in different sheets or batches.
+4. Length is a guideline, not a puzzle: about 500 to 1400 characters per scene; never pad and never trim a returning look to fit.
+5. The sheets, panels and grid system exist ONLY for image_mode "gemini_paid" (see `rules_gemini_paid.md`); Flow Laptop and Flow Cloud make one picture per prompt and have no grid.
+6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no text, no real people, brands, nudity or gore; and the provider file's own checks are done.
 
 ## SCRIPT QUEUE (Speak app)
 
@@ -69,19 +112,19 @@ Write "image_mode" in every package. The value picks who makes the pictures FIRS
 
 - DEFAULT: "qwen". Write "qwen" unless the user names another mode, and say in the reply which mode the package has.
 - "gemini_paid": only when the user asks for the Gemini paid API pictures.
-- "cloudflare": only when the user asks for Cloudflare.
+- "cloudflare": only when the user asks for Cloudflare or for the free providers (Cloudflare, pollinations and hfspace are one group with one rule file).
 - "flow" (Google Flow on the home laptop, called Flow Laptop) or "flow_cloud" (Google Flow in a browser on a GitHub VM, called Flow Cloud): ONLY when the user explicitly asks for Google Flow pictures, and then ask or say which of the two.
 - The mode is only this package key: no repository variable changes the mode or the provider order any more (FLOW_IMAGES, FLOW_RUNNER and SHORTS_IMAGE_ORDER were removed), and a missing or unknown value means qwen. Spellings that also work are listed at the top of `pipeline/image_mode.py` and `pipeline/gemini_grid.py`.
 - The environment variable IMAGE_MODE, when set, wins over the package key.
 
-The provider files: `rules_qwen_modal.md`, `rules_gemini_paid.md`, `rules_flow_laptop.md`, `rules_flow_cloud.md`, `rules_cloudflare.md`, `rules_free_providers.md`.
+The provider files: `rules_qwen_modal.md` (weak model, with its picture rules and guards), `rules_cloudflare.md` (Cloudflare and the free providers, weak models, with their picture rules and guards), `rules_gemini_paid.md`, `rules_flow_laptop.md` and `rules_flow_cloud.md` (paid models, plain prompts).
 
 Naming: the Gemini paid API (API requests with GEMINI_PAID_API_KEY) is NOT Google Flow (an app). Never call one by the name of the other, in a reply, a log or a rule.
 
 ## BUILD AND PUSH
 
-1. Build the whole package in chat, run the AUDIT of `rules_pictures.md` on every scene, then write it into `jobs/package.json` in ONE push of the whole file, with the `_instructions` key copied word for word at the top (the story fields are the only new part).
+1. Build the whole package in chat, run the provider file's own checks on every scene (for Qwen, Cloudflare and the free providers the AUDIT of that file; for the paid providers the paid checks above), then write it into `jobs/package.json` in ONE push of the whole file, with the `_instructions` key copied word for word at the top (the story fields are the only new part).
 2. Set image_mode first ("qwen" unless the user names another mode).
-3. Pushing this file starts a render and posts to Buffer; once the package is created and has passed the audit, commit it right away to start the run without waiting for approval.
+3. Pushing this file starts a render and posts to Buffer; once the package is created and has passed its checks, commit it right away to start the run without waiting for approval.
 4. Keep the _rerun key as it is. The file holds only _rerun, the `_instructions` key and the one current story; a new package replaces the previous story completely.
 5. A commit that only changes the `_instructions` key or the rule files (no new story) carries [skip ci] in its message, so it starts no render and no Buffer post.
