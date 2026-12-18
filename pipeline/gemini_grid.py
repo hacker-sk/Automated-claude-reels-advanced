@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gemini PAID API grid images for Hindi Shorts (shorts.yml, shorts_batch.yml / run_batch.sh and gemini_check.yml).
 
-The pictures are made by API requests to the Gemini paid API (generateContent, or batchGenerateContent in batch mode). This is NOT the
+The pictures are made by API requests to the Gemini paid API (generateContent, or batchGenerateContent in batch mode), model gemini-nano-banana-2.1. This is NOT the
 Google Flow app. Only the secret GEMINI_PAID_API_KEY is used, and only for these pictures; the voiceover and everything else use the
 free-tier GEMINI_API_KEY keys.
 
@@ -18,6 +18,11 @@ Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
                   open-source Real-ESRGAN (pipeline/upscale.py, CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
   "gemini_mode":  "batch" (default: 50% price, up to 24 h) | "now" (same run)
   "gemini_model": default gemini-nano-banana-2.1
+  "gemini_thinking": "minimal" (default) | "medium" | "high" | "default"      generationConfig.thinkingConfig.thinkingLevel sent with every request.
+                  Hidden thinking tokens are billed as text output (about $3 per 1M), and gemini-nano-banana-2.1 thinks at "medium" when nothing is
+                  sent, so "minimal" is the cheap setting. "default" sends nothing (the model's own default). "low" is not offered: this model does
+                  not support it. If the API refuses the setting (HTTP 400 that mentions thinking), the same request is sent ONCE more without it,
+                  with a loud warning (a refused request generates nothing).
 
 Commands: detect <package.json> | peek <package.json> | run --package F --prompts F [--out DIR] [--prep DIR] [--origin standalone|batch]
           [--name NAME] | fetch <record> <dir> | check | flowmode (stdin -> stdout)
@@ -37,6 +42,7 @@ MODEL = 'gemini-nano-banana-2.1'
 SUPPORTED = ['1:1', '3:2', '2:3', '3:4', '1:4', '4:1', '4:3', '4:5', '5:4', '1:8', '8:1', '9:16', '16:9', '21:9', '9:21']
 LAYOUT = {1: (1, 1), 2: (1, 2), 4: (2, 2), 9: (3, 3)}
 MODE_NAMES = {'gemini_paid', 'gemini', 'geminipaid', 'gemini_grid', 'paid_gemini'}
+THINKING = ('minimal', 'medium', 'high')   # levels this image model accepts (LOW is not supported by gemini-nano-banana-2.1)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gemini_report as GR
 EXPIRE_H = 49
@@ -74,6 +80,16 @@ def norm_mode(v):
     return re.sub(r'[\s-]+', '_', str(v or '').strip().lower())
 
 
+def think_of(v):
+    """gemini_thinking -> 'minimal' | 'medium' | 'high', or None for 'default' (nothing is sent, the model decides). Missing = 'minimal'."""
+    v = str(v or 'minimal').strip().lower()
+    if v in ('default', 'none'):
+        return None
+    if v not in THINKING:
+        die('gemini_thinking "%s" must be minimal, medium, high or default (low is not supported by this image model)' % v)
+    return v
+
+
 def settings(pkg):
     g = pkg.get('gemini_grid', 9)
     m = re.match(r'^\s*(\d)\s*[x\u00d7]\s*(\d)\s*$', str(g))
@@ -103,12 +119,13 @@ def settings(pkg):
         die('gemini_divider must be a number (percent of the sheet width), for example 1')
     if not 0.5 <= gutter <= 4:
         die('gemini_divider must be between 0.5 and 4 (percent of the sheet width)')
+    think = think_of(pkg.get('gemini_thinking'))
     try:
         import upscale
         up = upscale.target_of(pkg.get('gemini_upscale', '2K'))
     except ValueError as e:
         die(str(e))
-    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up, gutter=gutter)
+    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up, gutter=gutter, thinking=think)
 
 
 def sheet_ratio(s):
@@ -190,9 +207,34 @@ def sheet_prompt(texts, s):
     return head + '\n\n' + '\n\n'.join(parts)
 
 
-def req_body(prompt, ratio, size):
-    return {'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
-            'generationConfig': {'responseModalities': ['IMAGE'], 'imageConfig': {'aspectRatio': ratio, 'imageSize': size}}}
+def req_body(prompt, ratio, size, thinking=None):
+    """One generateContent / batch request body. thinking = 'minimal' | 'medium' | 'high' adds generationConfig.thinkingConfig.thinkingLevel
+    (thoughts are not asked back, so includeThoughts is not set); None sends no thinkingConfig (the model's own default)."""
+    cfg = {'responseModalities': ['IMAGE'], 'imageConfig': {'aspectRatio': ratio, 'imageSize': size}}
+    if thinking:
+        cfg['thinkingConfig'] = {'thinkingLevel': thinking}
+    return {'contents': [{'role': 'user', 'parts': [{'text': prompt}]}], 'generationConfig': cfg}
+
+
+def think_refused(x, think):
+    """True when the API answered HTTP 400 and the message mentions thinking, while a thinking level was sent."""
+    return bool(think) and getattr(x, 'code', 0) == 400 and 'think' in str(x).lower()
+
+
+def generate(s, prompt, ratio, label):
+    """One generateContent request with the thinking level of the settings. If the API refuses the thinking setting (HTTP 400 that mentions it),
+    the same request is sent ONCE more without it, with a loud warning: a request refused for its settings generates nothing, so nothing is
+    billed twice. Any other error is raised as before."""
+    url = '%s/models/%s:generateContent' % (API, s['model'])
+    think = s.get('thinking')
+    try:
+        return api('POST', url, req_body(prompt, ratio, s['size'], think))
+    except ApiError as x:
+        if not think_refused(x, think):
+            raise
+        say('::warning::GEMINI PAID API: %s: the API refused thinkingLevel "%s" (%s). Sending the same request again WITHOUT it, so the model '
+            'thinks at its own default level (costs a little more). Fix or remove "gemini_thinking" in the package.' % (label, think, str(x)[:200]))
+        return api('POST', url, req_body(prompt, ratio, s['size'], None))
 
 
 def image_from(resp):
@@ -430,6 +472,11 @@ def submit_batch(model, items):
     return op['name']
 
 
+def batch_items(texts, sheets, s, ratio, think):
+    """[(key, request body)] for a batch job, one request per sheet, all with the same thinking level (None = nothing sent)."""
+    return [('sheet_%d' % sh['i'], req_body(sheet_prompt([texts[j] for j in sh['scenes']], s), ratio, s['size'], think)) for sh in sheets]
+
+
 def batch_status(name):
     op = api('GET', '%s/%s' % (API, name), timeout=120)
     st = str((op.get('metadata') or {}).get('state') or op.get('state') or '').upper()
@@ -507,8 +554,8 @@ def cmd_detect(path):
     out('mode', mode)
     pkg['image_mode'] = 'flow'   # the prepare job then makes the tagged prompts, voice and word timing as for Flow
     json.dump(pkg, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
-    say('::notice::Gemini paid API images: mode %s, grid %dx%d, panel %d:%d, size %s, upscale to %s px, model %s' % (
-        mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['upscale'] or 'off', s['model']))
+    say('::notice::Gemini paid API images: mode %s, grid %dx%d, panel %d:%d, size %s, upscale to %s px, model %s, thinking %s' % (
+        mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['upscale'] or 'off', s['model'], s['thinking'] or 'model default'))
     say('Gemini paid API: the pictures of this run are made by API requests with GEMINI_PAID_API_KEY (images only), not by the Google Flow app. '
         'The prompt/voice steps after this one reuse the Flow prompt format internally; their log lines are relabelled "Gemini paid API".')
 
@@ -597,13 +644,14 @@ def gen_sheet(sh, texts, s, ratio, attempt=1, rdir=None):
                 f.write(prompt)
         except Exception:
             pass
-    say('Gemini paid API: sheet %d try %d: sending API request generateContent (scenes %s, %s characters, %s, panels %s %d:%d, size %s, model %s)' % (
-        n, attempt, scenes, format(len(prompt), ','), 'sheet shape ' + ratio_text(ratio), shape_of(s['w'], s['h']), s['w'], s['h'], s['size'], s['model']))
+    say('Gemini paid API: sheet %d try %d: sending API request generateContent (scenes %s, %s characters, %s, panels %s %d:%d, size %s, thinking %s, model %s)' % (
+        n, attempt, scenes, format(len(prompt), ','), 'sheet shape ' + ratio_text(ratio), shape_of(s['w'], s['h']), s['w'], s['h'], s['size'],
+        s.get('thinking') or 'model default', s['model']))
     t0 = time.time()
     err = None
     panels = None
     try:
-        resp = api('POST', '%s/models/%s:generateContent' % (API, s['model']), req_body(prompt, ratio, s['size']))
+        resp = generate(s, prompt, ratio, 'sheet %d try %d' % (n, attempt))
         e['seconds'] = round(time.time() - t0, 1)
         e['http'] = 200
         e['usage'] = GR.usage_of(resp)
@@ -704,9 +752,18 @@ def run_batch(pkg, texts, sheets, s, ratio, opt):
         say('Gemini paid API: voice, word timing and tagged prompts saved on Drive (record %s/prep)' % rid)
     else:
         say('::warning::GEMINI PAID API: no prepared voice found to save; the render run will make the voice itself')
-    items = [('sheet_%d' % sh['i'], req_body(sheet_prompt([texts[j] for j in sh['scenes']], s), ratio, s['size'])) for sh in sheets]
-    say('Gemini paid API: submitting ONE batch job (batchGenerateContent) with %d sheet request(s), model %s' % (len(items), s['model']))
-    name = submit_batch(s['model'], items)
+    items = batch_items(texts, sheets, s, ratio, s.get('thinking'))
+    say('Gemini paid API: submitting ONE batch job (batchGenerateContent) with %d sheet request(s), model %s, thinking %s' % (
+        len(items), s['model'], s.get('thinking') or 'model default'))
+    try:
+        name = submit_batch(s['model'], items)
+    except ApiError as x:
+        if not think_refused(x, s.get('thinking')):
+            raise
+        say('::warning::GEMINI PAID API: the API refused thinkingLevel "%s" in the batch (%s). Submitting the batch again WITHOUT it, so the model '
+            'thinks at its own default level (costs a little more). Fix or remove "gemini_thinking" in the package.' % (s['thinking'], str(x)[:200]))
+        s['thinking'] = None   # the record below keeps this, so a retry of a failed sheet does not send the refused setting again
+        name = submit_batch(s['model'], batch_items(texts, sheets, s, ratio, None))
     rec = {'id': rid, 'created': int(time.time()), 'status': 'pending', 'settings': s, 'texts': texts, 'sheets': sheets,
            'batch': {'name': name, 'idx': [sh['i'] for sh in sheets], 'submitted': int(time.time())},
            'origin': origin, 'name': opt.get('--name') or '',
@@ -746,6 +803,9 @@ def cmd_run(args):
         (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['upscale'] or 'off', s['mode'], s['model']))
     say('Gemini paid API: sheet layout: ' + layout_text(s, ratio) + ('; the sheet shape is the closest ratio the API supports to %dx%d panels of %d:%d' % (
         s['rows'], s['cols'], s['w'], s['h'])))
+    say('Gemini paid API: thinking level %s (generationConfig.thinkingConfig.thinkingLevel). Hidden thinking tokens are billed as text output, about $3 per 1M; '
+        'the real thinking tokens of every sheet are logged with its answer.' % (
+            ('"%s"' % s['thinking']) if s['thinking'] else 'NOT SENT (the model uses its own default, "medium" for gemini-nano-banana-2.1)'))
     if per > 1:
         say('Gemini paid API: dividers: flat magenta lines of about %g%% of the sheet width (thin on purpose, the panels keep the space); '
             'the last sheet holds %d picture(s)%s' % (
@@ -849,7 +909,12 @@ def check_one(rid):
         for i, m in bad:
             say('::warning::%s: sheet %d failed (%s), one retry in a small batch' % (rid, i + 1, m))
         count_calls(len(bad))
-        items = [('sheet_%d' % i, req_body(sheet_prompt([rec['texts'][j] for j in rec['sheets'][i]['scenes']], s), ratio, s['size'])) for i, _ in bad]
+        think = s.get('thinking')
+        if think and any('think' in m.lower() for _, m in bad):
+            say('::warning::%s: a sheet error mentions thinking, so the retry is sent WITHOUT thinkingLevel "%s" (the model default thinking costs a little more)' % (rid, think))
+            think = None
+            s['thinking'] = None   # s is rec['settings']: saved below, so nothing sends the refused setting again
+        items = [('sheet_%d' % i, req_body(sheet_prompt([rec['texts'][j] for j in rec['sheets'][i]['scenes']], s), ratio, s['size'], think)) for i, _ in bad]
         name = submit_batch(s['model'], items)
         rec['batch'] = {'name': name, 'idx': [i for i, _ in bad], 'submitted': int(time.time())}
         for i, _ in bad:
