@@ -5,7 +5,9 @@ Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
   "image_mode":   "gemini_paid"   (the package decides who makes the pictures: qwen, cloudflare, flow, flow_cloud or gemini_paid)
   "gemini_grid":  1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns)      default 4
   "gemini_ratio": any width:height like "1:1", "2:3", "3:5", "4:5"  of ONE final picture      default "1:1"
-  "gemini_size":  "1K" (default) | "2K" | "4K"
+  "gemini_size":  "1K" (default) | "2K" | "4K"      size of the whole SHEET asked from Gemini (keep 1K: the upscaler below restores the detail)
+  "gemini_upscale": "2K" (default) | "1K" | "4K" | a number | "off"   long edge of every final picture; each sliced panel is enlarged with the
+                  open-source Real-ESRGAN (pipeline/upscale.py, CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
   "gemini_mode":  "batch" (default: 50% price, up to 24 h) | "now" (same run)
   "gemini_model": default gemini-nano-banana-2.1
 
@@ -23,6 +25,7 @@ MODEL = 'gemini-nano-banana-2.1'
 SUPPORTED = ['1:1', '3:2', '2:3', '3:4', '1:4', '4:1', '4:3', '4:5', '5:4', '1:8', '8:1', '9:16', '16:9', '21:9', '9:21']
 LAYOUT = {1: (1, 1), 2: (1, 2), 4: (2, 2), 9: (3, 3)}
 MODE_NAMES = {'gemini_paid', 'gemini', 'geminipaid', 'gemini_grid', 'paid_gemini'}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 EXPIRE_H = 49
 CALLS = 0
 FAILED = []
@@ -81,7 +84,12 @@ def settings(pkg):
     if mode not in ('batch', 'now'):
         die('gemini_mode must be batch or now')
     model = str(pkg.get('gemini_model') or os.environ.get('GEMINI_MODEL') or MODEL)
-    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model)
+    try:
+        import upscale
+        up = upscale.target_of(pkg.get('gemini_upscale', '2K'))
+    except ValueError as e:
+        die(str(e))
+    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up)
 
 
 def sheet_ratio(s):
@@ -220,7 +228,8 @@ def _edges(im, axis, n):
 
 
 def slice_sheet(data, s, n):
-    """Cuts the sheet into the n panels, each trimmed to the wanted ratio (gemini_ratio) around its centre, whatever the ratio is."""
+    """Cuts the sheet into the n panels, each trimmed to the wanted ratio (gemini_ratio) around its centre, whatever the ratio is, and
+    enlarged to the wanted size (gemini_upscale) with the open-source Real-ESRGAN (pipeline/upscale.py)."""
     from PIL import Image, ImageStat
     im = Image.open(io.BytesIO(data)).convert('RGB')
     W, H = im.size
@@ -254,6 +263,10 @@ def slice_sheet(data, s, n):
         if mg > 40:
             raise Fail('panel %d still contains divider colour (the cut is off)' % (i + 1))
         panels.append(p)
+    up = s.get('upscale', 2048)   # records saved before this setting existed get the default
+    if up:
+        import upscale
+        panels = [upscale.upscale(p, up) for p in panels]
     return panels
 
 
@@ -379,7 +392,7 @@ def cmd_detect(path):
     out('mode', mode)
     pkg['image_mode'] = 'flow'   # the prepare job then makes the tagged prompts, voice and word timing as for Flow
     json.dump(pkg, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
-    say('::notice::Gemini paid images: mode %s, grid %dx%d, panel %d:%d, size %s, model %s' % (mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['model']))
+    say('::notice::Gemini paid images: mode %s, grid %dx%d, panel %d:%d, size %s, upscale to %s px, model %s' % (mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['upscale'] or 'off', s['model']))
 
 
 def cmd_peek(path):
@@ -498,8 +511,8 @@ def cmd_run(args):
     per = s['rows'] * s['cols']
     sheets = [{'i': i, 'scenes': list(range(k, min(k + per, len(texts)))), 'ok': False, 'tries': 1} for i, k in enumerate(range(0, len(texts), per))]
     ratio = sheet_ratio(s)
-    say('Gemini paid: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, mode %s, model %s' %
-        (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['mode'], s['model']))
+    say('Gemini paid: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, upscale to %s px, mode %s, model %s' %
+        (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['upscale'] or 'off', s['mode'], s['model']))
     if s['mode'] == 'now':
         run_now(texts, sheets, s, ratio, opt.get('--out', 'gemini_out'))
     else:

@@ -9,6 +9,7 @@ name: Gemini Check
 # The voice and word timing were made once, when the batch was submitted; the render takes them from Drive.
 # A failed sheet gets ONE retry in a small batch. A job that fails, or is not finished after 49 hours, fails this run loudly (red).
 # Nothing is ever regenerated at full price. Secrets: GEMINI_PAID_API_KEY (only this key), RCLONE_CONF.
+# Every sliced picture is enlarged with the open-source Real-ESRGAN upscaler (pipeline/upscale.py, CPU, package key gemini_upscale, default 2K).
 # Optional repository variables: GEMINI_MAX_SHEETS (spending cap per run, default 40), GEMINI_READY_DELAY_MIN (20), SHORTS_INTERVAL_HOURS (4), DRIVE_FOLDER.
 
 on:
@@ -27,7 +28,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -35,8 +36,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Pillow
-        run: pip install pillow
+      # Pillow + numpy, and CPU PyTorch (the open-source Real-ESRGAN upscaler of pipeline/upscale.py enlarges every sliced picture).
+      - name: Install Pillow, numpy and CPU PyTorch (upscaler)
+        run: |
+          pip install pillow numpy
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu || echo "::warning::UPSCALE: torch could not be installed, pictures will be enlarged with plain Lanczos"
 
       - name: Get rclone
         run: |
