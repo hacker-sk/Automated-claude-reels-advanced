@@ -131,6 +131,11 @@ while :; do
   else
     echo "::error::$f is not valid JSON"
   fi
+  # keep the Gemini paid API debug files of this reel (gemini_out is wiped for the next reel); uploaded as an artifact by the workflow
+  if [ -d gemini_out/report ]; then
+    mkdir -p "gemini_debug/$base"
+    cp -r gemini_out/report/. "gemini_debug/$base/" 2>/dev/null || true
+  fi
   echo "::endgroup::"
 
   if $ok && $waiting; then dest=jobs/batch_waiting; waiting_list+=("$base")
