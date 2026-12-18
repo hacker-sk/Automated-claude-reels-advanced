@@ -18,7 +18,7 @@ Flow is a paid, high-quality model. In this pipeline it gets text only (no refer
 2. Keep the channel look (the ONE ART STYLE sentence from image_defaults, and the Indian audience and light rules, all in `rules_common.md`).
 3. Paste each recurring character's and object's full look, as decided in the plan, into characters in the same words every time: Flow has no memory between pictures; the same words keep the same figure.
 4. Do NOT write the picture shape (square, 3:4, vertical) in the fields: Flow's ratio comes from the job setting (see OPEN POINT 1).
-5. Positive words only, no text in the picture, soften only what is really graphic.
+5. Positive words only, soften only what is really graphic.
 6. Keep the longest scene under about 1700 characters when the user cares about the fallback, so the molder cuts little.
 
 ## What the molder does for the fallback (pipeline/image_mode.py)
