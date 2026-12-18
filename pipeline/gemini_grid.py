@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Gemini PAID grid images for Hindi Shorts (shorts.yml + gemini_check.yml).
+"""Gemini PAID grid images for Hindi Shorts (shorts.yml, shorts_batch.yml / run_batch.sh and gemini_check.yml).
 
-Package keys (jobs/package.json or jobs/queue/*.json):
-  "image_mode":   "gemini_paid"
+Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
+  "image_mode":   "gemini_paid"   (the package decides who makes the pictures: qwen, cloudflare, flow, flow_cloud or gemini_paid)
   "gemini_grid":  1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns)      default 4
   "gemini_ratio": "1:1" | "2:3" | "3:5"  width:height of ONE final picture      default "2:3"
   "gemini_size":  "1K" (default) | "2K" | "4K"
   "gemini_mode":  "batch" (default: 50% price, up to 24 h) | "now" (same run)
   "gemini_model": default gemini-nano-banana-2.1
 
-Commands: detect <package.json> | run --package F --prompts F --out DIR | check | flowmode (stdin -> stdout)
+Commands: detect <package.json> | peek <package.json> | run --package F --prompts F [--out DIR] [--prep DIR] [--origin standalone|batch]
+          [--name NAME] | fetch <record> <dir> | check | flowmode (stdin -> stdout)
 The only Gemini secret read here is GEMINI_PAID_API_KEY.
+The voice and word timing are made ONCE: in batch mode the run saves them on Drive (record/prep) and the render run takes them from there.
 A failed sheet is retried ONCE; after that the run fails loudly. Nothing falls back to a full-price call.
 """
 import base64, datetime, io, json, math, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
@@ -314,6 +316,30 @@ def cmd_detect(path):
     say('::notice::Gemini paid images: mode %s, grid %dx%d, panel %d:%d, size %s, model %s' % (mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['model']))
 
 
+def cmd_peek(path):
+    """Prints now | batch | ready when the package asks for paid Gemini images, nothing otherwise. Changes nothing. A bad setting exits 1."""
+    try:
+        pkg = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return
+    if not isinstance(pkg, dict) or norm_mode(pkg.get('image_mode')) not in MODE_NAMES:
+        return
+    s = settings(pkg)
+    print('ready' if pkg.get('gemini_ready') else s['mode'])
+
+
+def cmd_fetch(rid, dest):
+    """Copies the sliced pictures and the saved voice / word timing of a record from Drive into dest/images and dest/prep."""
+    os.makedirs(os.path.join(dest, 'images'), exist_ok=True)
+    os.makedirs(os.path.join(dest, 'prep'), exist_ok=True)
+    rc(['copy', '%s/%s/images' % (root(), rid), os.path.join(dest, 'images')])
+    rc(['copy', '%s/%s/prep' % (root(), rid), os.path.join(dest, 'prep')], check=False)
+    n = len([x for x in os.listdir(os.path.join(dest, 'images')) if x.startswith('scene_')])
+    if not n:
+        die('no Gemini pictures found on Drive for record %s' % rid)
+    say('Gemini paid: %d pictures and %d prep files fetched for %s' % (n, len(os.listdir(os.path.join(dest, 'prep'))), rid))
+
+
 def cmd_flowmode():
     raw = sys.stdin.read()
     try:
@@ -367,16 +393,28 @@ def run_now(texts, sheets, s, ratio, outdir):
         '. Nothing more was spent.')
 
 
-def run_batch(pkg, texts, sheets, s, ratio):
+def run_batch(pkg, texts, sheets, s, ratio, opt):
     conf()
+    origin = opt.get('--origin') or 'standalone'
+    prep = opt.get('--prep')
     rid = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + '-' + (os.environ.get('GITHUB_RUN_ID') or 'local')
+    if origin == 'batch' and opt.get('--name'):
+        rid += '-' + re.sub(r'[^A-Za-z0-9_-]+', '_', opt['--name'])[:40]
     count_calls(len(sheets))
     # detect rewrote image_mode to flow on disk: store the Gemini mode so the render run is detected again
     put_json('%s/package.json' % rid, dict(pkg, image_mode='gemini_paid'))
+    # The voice and the word timing are made ONCE (in the prepare step of this run). They are saved here and the render run takes them
+    # from Drive, so no second voice is made. Saved BEFORE the batch is submitted, so a failure here costs nothing.
+    if prep and os.path.isdir(prep) and any(x.startswith('shorts_flow') for x in os.listdir(prep)):
+        rc(['copy', prep, '%s/%s/prep' % (root(), rid), '--include', 'shorts_flow*'])
+        say('Gemini paid: voice, word timing and tagged prompts saved on Drive (record %s/prep)' % rid)
+    else:
+        say('::warning::GEMINI PAID: no prepared voice found to save; the render run will make the voice itself')
     items = [('sheet_%d' % sh['i'], req_body(sheet_prompt([texts[j] for j in sh['scenes']], s), ratio, s['size'])) for sh in sheets]
     name = submit_batch(s['model'], items)
     rec = {'id': rid, 'created': int(time.time()), 'status': 'pending', 'settings': s, 'texts': texts, 'sheets': sheets,
            'batch': {'name': name, 'idx': [sh['i'] for sh in sheets], 'submitted': int(time.time())},
+           'origin': origin, 'name': opt.get('--name') or '',
            'scheduled': bool(pkg.get('publish_at')), 'run': os.environ.get('GITHUB_RUN_ID', '')}
     try:
         put_json('%s/record.json' % rid, rec)
@@ -399,7 +437,7 @@ def cmd_run(args):
     if s['mode'] == 'now':
         run_now(texts, sheets, s, ratio, opt.get('--out', 'gemini_out'))
     else:
-        run_batch(pkg, texts, sheets, s, ratio)
+        run_batch(pkg, texts, sheets, s, ratio, opt)
 
 
 def fail_rec(rec, rid, msg):
@@ -497,6 +535,34 @@ def epoch(iso):
         return 0
 
 
+def dispatch_batch(items):
+    """Batch reels: the package goes back into jobs/batch/ on main (with gemini_ready) and Shorts Batch is started; it renders the reel from
+    the Drive pictures and saves it in reels/ready/, where the Reel Scheduler posts it as before."""
+    repo = os.environ.get('GITHUB_REPOSITORY')
+    started = False
+    for _, rid, rec in items:
+        pkg = get_json('%s/package.json' % rid)
+        pkg['gemini_ready'] = rid
+        base = re.sub(r'[^A-Za-z0-9_.-]+', '_', rec.get('name') or rid)
+        content = base64.b64encode(json.dumps(pkg, ensure_ascii=False, indent=1).encode()).decode()
+        r = subprocess.run(['gh', 'api', '-X', 'PUT', 'repos/%s/contents/jobs/batch/%s.json' % (repo, base),
+                            '-f', 'message=Gemini images ready: %s [skip ci]' % base, '-f', 'content=' + content, '-f', 'branch=main'],
+                           capture_output=True)
+        if r.returncode != 0:
+            say('::error::GEMINI PAID: could not put %s back into jobs/batch: %s' % (base, r.stderr.decode('utf-8', 'replace')[:300]))
+            FAILED.append(rid)
+            continue
+        rec['status'] = 'dispatched'
+        put_json('%s/record.json' % rid, rec)
+        started = True
+        say('::notice::Images ready, batch package %s is back in jobs/batch/ for the render' % base)
+    if started:
+        r = subprocess.run(['gh', 'workflow', 'run', 'shorts_batch.yml', '--ref', 'main'], capture_output=True)
+        if r.returncode != 0:
+            say('::error::GEMINI PAID: could not start Shorts Batch: %s. Run it by hand.' % r.stderr.decode('utf-8', 'replace')[:300])
+            FAILED.append('shorts_batch')
+
+
 def dispatch_next(ids):
     ready = []
     for rid in ids:
@@ -506,9 +572,12 @@ def dispatch_next(ids):
             continue
         if rec.get('status') == 'ready':
             ready.append((rec['created'], rid, rec))
+    ready.sort(key=lambda x: x[0])
+    dispatch_batch([x for x in ready if x[2].get('origin') == 'batch'])
+    ready = [x for x in ready if x[2].get('origin') != 'batch']
     if not ready or gh_busy():
         return
-    _, rid, rec = sorted(ready, key=lambda x: x[0])[0]
+    _, rid, rec = ready[0]
     pkg = get_json('%s/package.json' % rid)
     pkg['gemini_ready'] = rid
     now = time.time()
@@ -560,6 +629,10 @@ if __name__ == '__main__':
     cmd = a[0] if a else ''
     if cmd == 'detect':
         cmd_detect(a[1])
+    elif cmd == 'peek':
+        cmd_peek(a[1])
+    elif cmd == 'fetch':
+        cmd_fetch(a[1], a[2])
     elif cmd == 'run':
         cmd_run(a[1:])
     elif cmd == 'check':
@@ -567,4 +640,4 @@ if __name__ == '__main__':
     elif cmd == 'flowmode':
         cmd_flowmode()
     else:
-        die('use: detect | run | check | flowmode')
+        die('use: detect | peek | fetch | run | check | flowmode')
