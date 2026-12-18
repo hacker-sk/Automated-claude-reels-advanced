@@ -17,6 +17,14 @@ name: Hindi Shorts
 #                 the make job from the same fields, MOLDED for the open-weight models (pipeline/image_mode.py). Chain after Flow:
 #                 qwenmodal -> cloudflare -> pollinations -> hfspace.
 #   "flow_cloud"  Google Flow in a browser on a GITHUB VM (job flow, called "Flow Cloud"). Same Flow text and same chain as "flow".
+#   "gemini_paid" PAID Gemini image grids (pipeline/gemini_grid.py, secret GEMINI_PAID_API_KEY only, never the free keys). Several scene
+#                 pictures are made as ONE grid sheet and sliced. Package keys: gemini_grid (1, 2, 4, 9 or "2x2"), gemini_ratio ("1:1", "2:3",
+#                 "3:5" = width:height of one picture), gemini_size ("1K"), gemini_mode ("batch" = default, half price, up to 24 h, or "now").
+#                 now:   the sheets are made in the prepare job, the make job renders in the same run.
+#                 batch: this run only SUBMITS the Gemini batch job and saves a record on Drive (gemini-pending). The workflow
+#                        'Gemini Check' (every 3 hours) fetches the finished sheets, slices them and starts this workflow again with the
+#                        pictures ready (package key gemini_ready): then the video is rendered and posted (or scheduled, if the package has publish_at).
+#                 A failed sheet is retried once; after that the run fails loudly. Nothing is ever redone at full price.
 #   Short spellings also work (cf, modal, serverless, laptop, cloud, vm, github ...), see the top of pipeline/image_mode.py.
 # Providers (the chain above):
 #   qwenmodal   Qwen-Image-2512 on the own Modal API (pipeline/qwen_modal.py): style LoRA + Lightning speed LoRA, 8 steps, about 7 seconds per
@@ -90,6 +98,7 @@ name: Hindi Shorts
 #   make:        GitHub-hosted, always runs afterwards (also when prepare or the Flow job failed). Makes every missing image with the
 #                provider chain of the mode, renders, puts the video on Google Drive (<DRIVE_FOLDER or FlowBatch>/videos,
 #                pipeline/drive_host.py) and the public Drive link is what Buffer gets; the old temporary host link is only a fallback.
+#                (gemini_paid: skipped in batch mode, and skipped when the Gemini step failed, so nothing else makes the pictures.)
 # Python packages: prepare and make install the SAME pinned versions (constraints.txt, CPU torch 2.8.0) on Ubuntu 24.04.
 
 on:
@@ -147,6 +156,8 @@ jobs:
     outputs:
       flow: ${{ steps.prep.outputs.flow }}
       image_mode: ${{ steps.mode.outputs.mode }}
+      gemini: ${{ steps.gem.outputs.mode }}
+      gemini_sub: ${{ steps.gem.outputs.sub }}
     steps:
       - uses: actions/checkout@v4
 
@@ -171,6 +182,17 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+
+      # PAID GEMINI GRID: package key image_mode "gemini_paid" (see the header). This step only reads the Gemini settings and sets the output
+      # mode: now | batch | ready (ready = the pictures are already on Drive, started by the Gemini Check workflow). It keeps a copy of the
+      # package as written and turns image_mode into "flow" in /tmp/package.json, so the steps below make the tagged prompts, the voice and
+      # the word timing exactly as for Flow. A package without the key does nothing here. A bad Gemini setting fails the run loudly.
+      - name: Gemini paid images (package key image_mode gemini_paid)
+        id: gem
+        if: steps.pkg.outputs.go == 'true'
+        run: |
+          cp /tmp/package.json /tmp/package_orig.json
+          python pipeline/gemini_grid.py detect /tmp/package.json
 
       # The package key image_mode picks the first image maker: qwen (default), cloudflare, flow or flow_cloud (see the header of this file).
       # In the two flow modes /tmp/package.json becomes the FLOW package (one detailed text per scene).
@@ -240,6 +262,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+      # PAID GEMINI GRID, batch mode: rclone for the Drive queue (record + package + later the sliced pictures).
+      - name: Get rclone (Gemini batch queue)
+        if: steps.gem.outputs.mode == 'batch'
+        run: |
+          curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone.zip -d /tmp/rclone
+          RC="$(find /tmp/rclone -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      # PAID GEMINI GRID, now and batch: the ONLY step that uses GEMINI_PAID_API_KEY. It uses the package as written (/tmp/package_orig.json)
+      # and the tagged prompts made above. now = the sheets are made and sliced here (gemini_out/images); batch = one Gemini batch job is
+      # submitted, the record is saved on Drive and this run ends after prepare (the make job is skipped); Gemini Check finishes it later.
+      - name: Gemini paid images (make now / submit the batch)
+        if: steps.gem.outputs.mode == 'now' || steps.gem.outputs.mode == 'batch'
+        env:
+          GEMINI_PAID_API_KEY: ${{ secrets.GEMINI_PAID_API_KEY }}
+          GEMINI_MAX_SHEETS: ${{ vars.GEMINI_MAX_SHEETS }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+        run: |
+          python pipeline/gemini_grid.py run --package /tmp/package_orig.json \
+            --prompts flow-batch/prompts/shorts_flow.json --out gemini_out
+
+      - name: Upload the Gemini pictures (now mode)
+        if: steps.gem.outputs.mode == 'now'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-images
+          path: gemini_out/images
+          if-no-files-found: error
+          retention-days: 3
+
   # ---------------------------------------------------------------------------------------------------------------------------------
   # FLOW LAPTOP: Google Flow on the HOME LAPTOP (self-hosted runner). Runs only when the package says image_mode "flow".
   # Small batches (flow-batch/run_shorts_laptop.js), with a runner and internet watch. Login: the 'Flow Manual Login' workflow.
@@ -247,7 +304,7 @@ jobs:
   flow_laptop:
     name: Flow Laptop (home laptop)
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow'
+    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow' && needs.prepare.outputs.gemini == ''
     runs-on: self-hosted
     timeout-minutes: 210
     outputs:
@@ -458,7 +515,7 @@ jobs:
   flow:
     name: Flow Cloud (GitHub VM)
     needs: prepare
-    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow_cloud'
+    if: needs.prepare.outputs.flow == 'true' && needs.prepare.outputs.image_mode == 'flow_cloud' && needs.prepare.outputs.gemini == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -861,7 +918,8 @@ jobs:
 
   make:
     needs: [prepare, flow_laptop, flow]
-    if: ${{ !cancelled() }}
+    # Gemini paid: batch mode only submits (Gemini Check renders later), and a failed Gemini step must not fall back to other image makers.
+    if: ${{ !cancelled() && needs.prepare.outputs.gemini != 'batch' && !(needs.prepare.result == 'failure' && needs.prepare.outputs.gemini != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -914,12 +972,13 @@ jobs:
 
       # Pulled whenever a Flow job ran (laptop or cloud), even if it failed or the runner was lost: every finished batch is already on Drive
       # (the folder name is the same one the Flow job uses). A missing folder is not an error. The artifact below is downloaded on top of it.
+      # Gemini paid, ready mode: the sliced pictures are in <DRIVE_FOLDER or FlowBatch>/gemini-pending/<record>/images (made by Gemini Check).
       - name: Get Flow images from Google Drive
-        if: needs.flow_laptop.result != 'skipped' || needs.flow.result != 'skipped'
+        if: needs.flow_laptop.result != 'skipped' || needs.flow.result != 'skipped' || needs.prepare.outputs.gemini == 'ready'
         continue-on-error: true
         env:
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
-          DRIVE_SRC: gdrive:${{ vars.DRIVE_FOLDER || 'FlowBatch' }}/shorts-${{ github.run_id }}-${{ github.run_attempt }}
+          DRIVE_SRC: ${{ needs.prepare.outputs.gemini == 'ready' && format('gdrive:{0}/{1}', vars.DRIVE_FOLDER || 'FlowBatch', needs.prepare.outputs.gemini_sub) || format('gdrive:{0}/shorts-{1}-{2}', vars.DRIVE_FOLDER || 'FlowBatch', github.run_id, github.run_attempt) }}
         run: |
           curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
           unzip -q -o /tmp/rclone.zip -d /tmp/rclone
@@ -933,8 +992,8 @@ jobs:
           echo "Images from Drive:"; ls -la flow_in/images
 
       - name: Get Flow images (artifact)
-        # Flow Cloud job, or the Flow Laptop job when its Drive copy was not confirmed. A missing artifact is not an error.
-        if: needs.flow.result != 'skipped' || (needs.flow_laptop.result != 'skipped' && needs.flow_laptop.outputs.drive_ok != 'true')
+        # Flow Cloud job, or the Flow Laptop job when its Drive copy was not confirmed, or the Gemini paid "now" pictures. A missing artifact is not an error.
+        if: needs.flow.result != 'skipped' || (needs.flow_laptop.result != 'skipped' && needs.flow_laptop.outputs.drive_ok != 'true') || needs.prepare.outputs.gemini == 'now'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -963,7 +1022,7 @@ jobs:
 
       - name: Image mode and Flow status
         run: |
-          echo "Image mode: ${{ needs.prepare.outputs.image_mode || 'qwen (default)' }}; Flow Laptop job: ${{ needs.flow_laptop.result }}; Flow Cloud job: ${{ needs.flow.result }}"
+          echo "Image mode: ${{ needs.prepare.outputs.image_mode || 'qwen (default)' }}; Gemini paid: ${{ needs.prepare.outputs.gemini || 'off' }}; Flow Laptop job: ${{ needs.flow_laptop.result }}; Flow Cloud job: ${{ needs.flow.result }}"
           if [ "${{ needs.flow_laptop.outputs.flow_aborted }}" = "true" ]; then
             echo "::warning::The Flow Laptop job was stopped (laptop runner or internet lost). The pictures Flow did not make are made by the other image providers from the molded prompts."
           fi
@@ -1021,6 +1080,12 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -f jobs/package.json ]; then
             export PACKAGE="$(cat jobs/package.json)"
+          fi
+          # Gemini paid package: image_mode gemini_paid is treated like "flow" here (pictures come from flow_in/images, anything missing goes
+          # down the usual chain). A package without the key passes through unchanged. Never fails.
+          if [ -n "${PACKAGE:-}" ]; then
+            FM="$(printf '%s' "$PACKAGE" | python pipeline/gemini_grid.py flowmode 2>/dev/null || true)"
+            if [ -n "$FM" ]; then export PACKAGE="$FM"; fi
           fi
           # Image mode: the package key decides the provider chain (pipeline/image_mode.py order): qwen = Qwen, Cloudflare, free providers;
           # cloudflare = Cloudflare, free providers; flow modes = Qwen, Cloudflare, free providers for the pictures Flow did not make.
