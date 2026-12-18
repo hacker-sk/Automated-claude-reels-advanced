@@ -21,9 +21,11 @@ name: Hindi Shorts
 #                 pictures are made as ONE grid sheet and sliced. Package keys: gemini_grid (1, 2, 4, 9 or "2x2"), gemini_ratio ("1:1", "2:3",
 #                 "3:5" = width:height of one picture), gemini_size ("1K"), gemini_mode ("batch" = default, half price, up to 24 h, or "now").
 #                 now:   the sheets are made in the prepare job, the make job renders in the same run.
-#                 batch: this run only SUBMITS the Gemini batch job and saves a record on Drive (gemini-pending). The workflow
-#                        'Gemini Check' (every 3 hours) fetches the finished sheets, slices them and starts this workflow again with the
-#                        pictures ready (package key gemini_ready): then the video is rendered and posted (or scheduled, if the package has publish_at).
+#                 batch: this run only SUBMITS the Gemini batch job and saves a record on Drive (gemini-pending), together with the voice,
+#                        the word timing and the tagged prompts (made ONCE, here). The workflow 'Gemini Check' (every 3 hours) fetches the
+#                        finished sheets, slices them and starts this workflow again with the pictures ready (package key gemini_ready):
+#                        that run takes the saved voice and timing from Drive (no second voice), renders the video and posts it (or
+#                        schedules it, if the package has publish_at).
 #                 A failed sheet is retried once; after that the run fails loudly. Nothing is ever redone at full price.
 #   Short spellings also work (cf, modal, serverless, laptop, cloud, vm, github ...), see the top of pipeline/image_mode.py.
 # Providers (the chain above):
@@ -93,6 +95,7 @@ name: Hindi Shorts
 #   prepare:     GitHub-hosted, package runs only. Decides the image mode, makes the voiceover and works out the word timing by FORCED
 #                ALIGNMENT of the known script (falls back to Whisper timing, then to an estimate) and uploads them as the "flow-prep"
 #                artifact. The make job reuses that voice and timing when the narration hash matches (log line "VOICE CASE:").
+#                (gemini_paid "ready" run: the voice was made when the batch was submitted, so prepare only restores it from Drive.)
 #   flow_laptop: Flow Laptop. Runs only in mode "flow".
 #   flow:        Flow Cloud (GitHub VM). Runs only in mode "flow_cloud".
 #   make:        GitHub-hosted, always runs afterwards (also when prepare or the Flow job failed). Makes every missing image with the
@@ -154,7 +157,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
-      flow: ${{ steps.prep.outputs.flow }}
+      flow: ${{ steps.prep.outputs.flow || steps.restore.outputs.flow }}
       image_mode: ${{ steps.mode.outputs.mode }}
       gemini: ${{ steps.gem.outputs.mode }}
       gemini_sub: ${{ steps.gem.outputs.sub }}
@@ -202,27 +205,28 @@ jobs:
         continue-on-error: true
         run: python pipeline/image_mode.py prepare /tmp/package.json
 
+      # The next four steps are skipped in a gemini_paid "ready" run: its voice and word timing were made when the batch was submitted.
       # ffmpeg: a cached static build instead of apt (apt took 21 minutes on a slow mirror). See pipeline/setup_ffmpeg.sh.
       - name: Cache ffmpeg
-        if: steps.pkg.outputs.go == 'true'
+        if: steps.pkg.outputs.go == 'true' && steps.gem.outputs.mode != 'ready'
         uses: actions/cache@v4
         with:
           path: ~/ffmpeg-static
           key: ffmpeg-static-v1
 
       - name: Install ffmpeg
-        if: steps.pkg.outputs.go == 'true'
+        if: steps.pkg.outputs.go == 'true' && steps.gem.outputs.mode != 'ready'
         run: bash pipeline/setup_ffmpeg.sh
 
       - name: Install Python packages
-        if: steps.pkg.outputs.go == 'true'
+        if: steps.pkg.outputs.go == 'true' && steps.gem.outputs.mode != 'ready'
         run: |
           # Same two commands as the make job: CPU torch first, then everything else under the shared version pins.
           pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu || echo "::warning::torch install failed, word timing will fall back to an estimate"
           pip install -c constraints.txt -r requirements.txt gradio_client || echo "::warning::requirements install failed, word timing will fall back to an estimate"
 
       - name: Cache Whisper and alignment models
-        if: steps.pkg.outputs.go == 'true'
+        if: steps.pkg.outputs.go == 'true' && steps.gem.outputs.mode != 'ready'
         uses: actions/cache@v4
         with:
           path: |
@@ -232,7 +236,7 @@ jobs:
 
       - name: Prepare voice and forced-alignment word timing
         id: prep
-        if: steps.pkg.outputs.go == 'true'
+        if: steps.pkg.outputs.go == 'true' && steps.gem.outputs.mode != 'ready'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
@@ -249,8 +253,46 @@ jobs:
             --voice flow-batch/prompts/shorts_flow_voice.wav \
             || echo "::warning::Voice preparation failed, the make job makes the voice itself"
 
+      # PAID GEMINI GRID: rclone for the Drive queue. batch = record + package + voice are saved there; ready = the saved voice is taken back.
+      - name: Get rclone (Gemini queue on Drive)
+        if: steps.gem.outputs.mode == 'batch' || steps.gem.outputs.mode == 'ready'
+        run: |
+          curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone.zip -d /tmp/rclone
+          RC="$(find /tmp/rclone -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      # PAID GEMINI GRID, ready run: the voice, the word timing and the tagged prompts that were made ONCE when the batch was submitted come
+      # back from Drive (<DRIVE_FOLDER or FlowBatch>/gemini-pending/<record>/prep). No second voice. If they are missing, flow stays empty and the
+      # make job makes the voice itself (with a warning).
+      - name: Restore the saved voice and word timing (Gemini ready run)
+        id: restore
+        if: steps.gem.outputs.mode == 'ready'
+        continue-on-error: true
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+          SUB: ${{ steps.gem.outputs.sub }}
+        run: |
+          umask 077
+          printf '%s' "$RCLONE_CONF" > /tmp/rclone.conf
+          PREP="${SUB%/images}/prep"
+          mkdir -p flow-batch/prompts
+          rclone copy "gdrive:${DRIVE_FOLDER:-FlowBatch}/$PREP" flow-batch/prompts --config /tmp/rclone.conf --retries 3
+          rm -f /tmp/rclone.conf
+          ls -la flow-batch/prompts
+          if [ -s flow-batch/prompts/shorts_flow.json ] && [ -s flow-batch/prompts/shorts_flow_voice.wav ]; then
+            echo "flow=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Voice and word timing restored from Drive, no second voice is made"
+          else
+            echo "::warning::The saved voice was not found on Drive; the make job makes the voice itself"
+          fi
+
       - name: Upload prepared voice, word timing and tagged prompts
-        if: steps.prep.outputs.flow == 'true'
+        if: steps.prep.outputs.flow == 'true' || steps.restore.outputs.flow == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: flow-prep
@@ -262,21 +304,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-      # PAID GEMINI GRID, batch mode: rclone for the Drive queue (record + package + later the sliced pictures).
-      - name: Get rclone (Gemini batch queue)
-        if: steps.gem.outputs.mode == 'batch'
-        run: |
-          curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
-          unzip -q -o /tmp/rclone.zip -d /tmp/rclone
-          RC="$(find /tmp/rclone -type f -name rclone | head -1)"
-          mkdir -p "$HOME/bin"
-          cp "$RC" "$HOME/bin/rclone"
-          chmod +x "$HOME/bin/rclone"
-          echo "$HOME/bin" >> "$GITHUB_PATH"
-
       # PAID GEMINI GRID, now and batch: the ONLY step that uses GEMINI_PAID_API_KEY. It uses the package as written (/tmp/package_orig.json)
-      # and the tagged prompts made above. now = the sheets are made and sliced here (gemini_out/images); batch = one Gemini batch job is
-      # submitted, the record is saved on Drive and this run ends after prepare (the make job is skipped); Gemini Check finishes it later.
+      # and the tagged prompts made above. now = the sheets are made and sliced here (gemini_out/images); batch = the voice and prompts are
+      # saved on Drive (--prep), one Gemini batch job is submitted, the record is saved and this run ends after prepare (the make job is
+      # skipped); Gemini Check finishes it later.
       - name: Gemini paid images (make now / submit the batch)
         if: steps.gem.outputs.mode == 'now' || steps.gem.outputs.mode == 'batch'
         env:
@@ -286,7 +317,7 @@ jobs:
           DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
         run: |
           python pipeline/gemini_grid.py run --package /tmp/package_orig.json \
-            --prompts flow-batch/prompts/shorts_flow.json --out gemini_out
+            --prompts flow-batch/prompts/shorts_flow.json --prep flow-batch/prompts --origin standalone --out gemini_out
 
       - name: Upload the Gemini pictures (now mode)
         if: steps.gem.outputs.mode == 'now'
