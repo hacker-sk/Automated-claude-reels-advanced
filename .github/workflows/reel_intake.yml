@@ -11,7 +11,11 @@ name: Reel Intake
 # Variables (optional): MAIL_IMAP_HOST (default imap.gmail.com), MAX_NEW (default 10), FIRST_RUN_IMPORT (default 3).
 # Schedule: every 1.5 hours, India time, from 07:00 to 23:30 IST (no runs from 00:00 to 07:00 IST). GitHub cron is UTC:
 # 07:00 IST = 01:30 UTC. Runs (IST): 07:00 08:30 10:00 11:30 13:00 14:30 16:00 17:30 19:00 20:30 22:00 23:30.
-# Run it by hand any time: Actions > Reel Intake > Run workflow. Every run uploads screenshots + the page's data requests
+# Run it by hand any time: Actions > Reel Intake > Run workflow.
+# AUTO TRIGGER FROM CHAT: any push that changes reel_intake/trigger.json starts this workflow right away (same idea as
+# pushing jobs/package.json for shorts.yml). In the Claude chat, update that file (bump "requested_at") and the intake runs.
+# The workflow itself only writes to reels/queue, never to reel_intake/trigger.json, so it cannot trigger itself.
+# Every run uploads screenshots + the page's data requests
 # as the "reel-intake-debug" artifact, so a changed SpeakApp page can be fixed from the log.
 # The transcript is read the way a person on the free plan does it: pop-ups closed, transcript opened, Copy button used.
 
@@ -20,6 +24,10 @@ on:
     - cron: "0 3,6,9,12,15,18 * * *"
     - cron: "30 1,4,7,10,13,16 * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "reel_intake/trigger.json"
 
 permissions:
   contents: write
