@@ -15,7 +15,7 @@ image_mode "flow" = Google Flow on the home LAPTOP (job flow_laptop in shorts.ym
 Flow is a paid, high-quality model. In this pipeline it gets text only (no reference images) and needs plain good direction, not workarounds. The weak-model render failure guards, the AUDIT and the count and foreground lines are NOT required for Flow: describe what you want to see and Flow draws it.
 
 1. Write each scene's image fields (framing, characters, action, setting, light, mood; same field names and merge order as every provider) as detailed natural prose of what the picture shows: about 500 to 1400 characters per scene. Natural camera angles and poses are fine.
-2. Keep the channel look (the ONE ART STYLE sentence from image_defaults, and the Indian audience, skin tone and light rules, all in `rules_common.md`).
+2. Keep the channel look (the ONE ART STYLE sentence from image_defaults, and the Indian audience and light rules, all in `rules_common.md`).
 3. Paste each recurring character's and object's full look, as decided in the plan, into characters in the same words every time: Flow has no memory between pictures; the same words keep the same figure.
 4. Do NOT write the picture shape (square, 3:4, vertical) in the fields: Flow's ratio comes from the job setting (see OPEN POINT 1).
 5. Positive words only, no text in the picture, soften only what is really graphic.
