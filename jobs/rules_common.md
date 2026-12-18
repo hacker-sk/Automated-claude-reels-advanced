@@ -77,8 +77,6 @@ USER-GIVEN ART STYLE IS A ONE-TIME OVERRIDE: when the user gives a new art style
 
 The viewers are Indian, so every person wears Indian everyday clothes that fit the role and the season (kurta, dhoti, saree, dupatta, salwar, topi, turban, shawl, woollen sweater with a muffler in winter, rubber slippers). Every place, object and event comes from Indian life (a chai stall or cart, a mohalla or village lane, a courtyard with a charpai, a village well, a temple step, a railway platform, a rolling-shutter shop, a steel almirah, a steel tea glass or tiffin, a brass lota, a cycle rickshaw, a flat concrete roof with a water tank, a wooden gate, a dal-roti meal), never a generic foreign-looking place (cafe terrace, rooftop party, park bench under a lamp post, suburban house).
 
-The look of the figures (faces, skin, hair, proportions) belongs to the art style of the package. These rules fix none of it, so the standing storybook style, a stickman style or any other cartoon style keeps its own character look.
-
 EFFORT: for every line decide in the plan what it really means and pick a specific Indian place and object that carry that meaning, a different one from the picture before; never a run of plain face close-ups, and never a picture that could belong to any story. After writing, reread each picture against its own line and replace any that is generic.
 
 ### LIGHT AND SHOTS
