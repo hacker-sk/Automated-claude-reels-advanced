@@ -1,6 +1,6 @@
-# Provider: Qwen on Modal (image_mode "qwen", the DEFAULT)
+# Provider: Qwen on Modal (image_mode "qwen")
 
-Read `rules_common.md` first (every package, including PICTURES FOR EVERY PROVIDER). This file holds everything specific to the serverless Qwen-Image-2512 model, including its picture writing rules and render failure guards: Qwen is a weak open-weight model that cannot hold style, counts or anatomy by itself, so the full guard rules below apply to every Qwen package. There is no separate pictures file.
+Read `rules_common.md` first (every package, including PROVIDER CHOICE and PICTURES FOR EVERY PROVIDER). This file holds everything specific to the serverless Qwen-Image-2512 model, including its picture writing rules and render failure guards: Qwen is a weak open-weight model that cannot hold style, counts or anatomy by itself, so the full guard rules below apply to every Qwen package. There is no separate pictures file.
 
 Package keys: image_mode "qwen". Do NOT write reference_sheets, refs, ref_note, cf or cf_looks: Qwen takes text only. Chain if Qwen fails for a picture: Qwen, then Cloudflare, then the free providers pollinations and hfspace (see `rules_cloudflare.md`, which covers Cloudflare and the free providers together, for the fallbacks). Each scene's fields are sent exactly as written, with no molding.
 
@@ -8,12 +8,12 @@ Package keys: image_mode "qwen". Do NOT write reference_sheets, refs, ref_note, 
 
 Every picture is made by Qwen-Image-2512 on the own Modal server (`pipeline/qwen_modal.py`, provider 'qwenmodal', first in the image order; secrets QWEN_API_URL and QWEN_API_TOKEN). The mode is the value of "mode" in `pipeline/qwen_settings.json` (toon | quality | balanced | fast; its "modes" object holds the exact settings).
 
-- TOON (the DEFAULT): style LoRA Toon-Tacular (0.8) + Lightning LoRA, 8 steps, guidance 1.0, about 7 seconds per picture; the code adds the trigger word t00n in front of the prompt; the look is a clean, bold, colorful 2D cartoon; its weak points are busy backgrounds, small faces and anatomy (hands, crossed limbs), so TOON pictures are made clean and bold, not crowded.
+- TOON: style LoRA Toon-Tacular (0.8) + Lightning LoRA, 8 steps, guidance 1.0, about 7 seconds per picture; the code adds the trigger word t00n in front of the prompt; the look is a clean, bold, colorful 2D cartoon; its weak points are busy backgrounds, small faces and anatomy (hands, crossed limbs), so TOON pictures are made clean and bold, not crowded.
 - QUALITY: no LoRA, 30 steps, guidance 4.0, about 48 seconds per picture; the richest detail; the style comes only from the style sentence; a negative prompt works.
 - BALANCED (untested): no LoRA, 20 steps, guidance 3.5, uses the QUALITY rules.
 - FAST: Lightning LoRA alone, 8 steps, guidance 1.0, about 7 seconds per picture; no style LoRA, so the style comes only from the style sentence; it has its own FAST MODE RULES below.
 
-Unless the user names a mode, write for the mode that is set in `pipeline/qwen_settings.json`. Never write t00n or any other trigger word yourself. Guidance 1.0 (TOON and FAST) means a negative prompt does nothing, so the WORDING of the prompt is the only control there; negatives work only in QUALITY and BALANCED. Qwen reads plain-English prose well and follows counts, left and right, depth, poses, expressions, materials and light.
+The mode comes from the user, there is no default mode: when the user's first command names a Qwen mode, write for it; when it names none, ask which mode (toon, quality, balanced or fast) before writing anything (PROVIDER CHOICE in `rules_common.md`). The value stored in `pipeline/qwen_settings.json` is only what the last switch left there, never an answer. Never write t00n or any other trigger word yourself. Guidance 1.0 (TOON and FAST) means a negative prompt does nothing, so the WORDING of the prompt is the only control there; negatives work only in QUALITY and BALANCED. Qwen reads plain-English prose well and follows counts, left and right, depth, poses, expressions, materials and light.
 
 A Lightning LoRA works only at guidance 1.0 and at most 12 steps; the code forces that in every mode that has a LoRA, so a wrong value in qwen_settings.json cannot fail a picture; the seed is random for every picture and is saved in the debug json.
 
@@ -23,11 +23,11 @@ image_defaults.negative (the whole package) and image.negative (one scene) hold 
 
 ## MODE SWITCHING
 
-THE MODE LIVES in `pipeline/qwen_settings.json`, the key "mode" (toon | quality | balanced | fast). It STAYS until someone changes it: every run reads the file from the commit it starts on, so the mode in the file is the mode of the next reel and of every one after it. Runs are queued one after the other (concurrency group hindi-shorts, nothing is cancelled) and each uses the mode file of its own commit, so a second package can be pushed while the first one renders.
+THE MODE LIVES in `pipeline/qwen_settings.json`, the key "mode" (toon | quality | balanced | fast). It STAYS until someone changes it: every run reads the file from the commit it starts on, so the mode in the file is the mode of the next reel and of every one after it unless it is switched. Runs are queued one after the other (concurrency group hindi-shorts, nothing is cancelled) and each uses the mode file of its own commit, so a second package can be pushed while the first one renders.
 
-BEFORE WRITING A PACKAGE read `pipeline/qwen_settings.json`, say in the reply which mode is set, and write the package for that mode (see the MODE GUIDE below and, for FAST, the FAST MODE RULES); when the user names another mode, switch the file first.
+BEFORE WRITING A PACKAGE settle the mode with the user (see IMAGE ENGINE AND MODES above), read `pipeline/qwen_settings.json`, and when the file's mode is not the mode the user chose, switch the file first (see TO SWITCH). Say in the reply which mode the package was written for, and write the package for that mode (see the MODE GUIDE below and, for FAST, the FAST MODE RULES).
 
-TO SWITCH change only the value of "mode" (keep every other line as it is) in a commit whose message ends with [skip ci] (it starts no run) and push it BEFORE the package commit so the run picks it up. After switching say plainly that the mode stays set for later runs and that "toon" brings the default back.
+TO SWITCH change only the value of "mode" (keep every other line as it is) in a commit whose message ends with [skip ci] (it starts no run) and push it BEFORE the package commit so the run picks it up. After switching say plainly that the mode stays in the file until it is switched again, and that the next Qwen package asks for its mode again.
 
 WHAT THE USER'S WORDS MEAN: 'style LoRA off', 'Toon LoRA off', 'no toon style' = fast (Lightning stays on); 'LoRA off', 'all LoRA off', 'no LoRA', 'best quality', 'richest' = quality (this drops Lightning too, so it is slow); 'fast', 'quick', 'cheap' = fast; 'toon', 'cartoon' = toon; 'Lightning off' is not a mode of its own. 'Laura', 'lora', 'lora tune' and 'style' can be the same LoRA word spoken aloud. When the user only says 'LoRA off' and it is not clear which, ask which one when you can, otherwise say which mode you took and how to change it. QUALITY and BALANCED are UNTESTED.
 
@@ -199,7 +199,7 @@ Qwen alters and drifts the look of a figure far more than other models, so these
 - Text length of a scene: TOON 1000 to 1900 characters, FAST 1100 to 2000 and never over 2500, QUALITY and BALANCED 1600 to 3200, never over 3500 (the CHECK item about text length).
 - In FAST the cue sentence opens every framing, with no banned style words and no unnamed crowd; framing and action must agree (FAST MODE RULES).
 - The negative field (QUALITY and BALANCED only) is described under NEGATIVE FIELD above; in every other mode it is ignored.
-- Qwen checks on top of the CHECK above: the mode set in `pipeline/qwen_settings.json` was read and named in the reply; every FAST rule was applied when the mode is fast; a negative is written only when it cannot block anything the story needs.
+- Qwen checks on top of the CHECK above: the mode the user chose was named in the reply and `pipeline/qwen_settings.json` was switched to it when it differed; every FAST rule was applied when the mode is fast; a negative is written only when it cannot block anything the story needs.
 
 ## AFTER A RUN
 
