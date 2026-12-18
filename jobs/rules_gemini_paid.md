@@ -49,7 +49,7 @@ Do NOT write reference_sheets, refs, ref_note, cf, cf_looks or a negative: they 
 
 - A failed sheet is retried ONCE; after that the run fails loudly. Nothing falls back to a full-price call, and nothing falls back to another provider.
 - Spending cap: GEMINI_MAX_SHEETS (default 40 sheets per run). Before sending, the log prints the expected cost per sheet and per run as a forecast; after each answer it logs the real tokens (input, image output, thinking, total) and the estimated cost.
-- The estimated cost is a calculation from tokens: the real charge is in Google AI Studio > Usage and billing. With 9 pictures on one sheet the cost per picture is about a quarter of the 2x2 layout.
+- The estimated cost is a calculation from tokens: the real charge is in Google AI Studio > Usage and billing. At the same sheet size one sheet costs about the same whatever it holds, so 9 pictures per sheet cost about 4/9 per picture of what the 2x2 layout (4 per sheet) did; a "2K" sheet costs more per sheet.
 
 ## After a run (how to read it)
 
