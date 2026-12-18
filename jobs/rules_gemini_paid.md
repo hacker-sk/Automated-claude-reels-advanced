@@ -21,6 +21,7 @@ This is a paid, high-quality model: write plain descriptive prompts of what each
 - "gemini_size": "1K" | "2K" | "4K": the size of the whole SHEET asked from Gemini. Standard 1K: the upscaler restores the detail. A 3x3 sheet gives each panel about a third of the sheet width, so if graded panels look soft, the next step is "2K" (it costs more per sheet; say so in the reply).
 - "gemini_upscale": "2K" (code value) | "1K" | "4K" | a number | "off": the long edge of every final picture. Each sliced panel is enlarged with the open-source Real-ESRGAN (CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
 - "gemini_model": gemini-nano-banana-2.1 unless the user names another.
+- "gemini_thinking": "minimal" | "medium" | "high" | "default". Leave it out: the code then sends thinkingLevel "minimal" with every request (generationConfig.thinkingConfig.thinkingLevel). Hidden thinking tokens are billed as text output (about $3 per 1M), and gemini-nano-banana-2.1 thinks at "medium" when nothing is sent, so "minimal" is the cheap standard. "default" sends nothing (the model's own default). "low" is not supported by this model and is rejected. Write the key only when the user names a level, or when graded sheets show broken layouts (wrong panel count, missing or thick dividers, panels merged) that a deeper thinking level might fix: then try "medium" and say it costs more. Minimal does not guarantee that thinking is off; the real thinking tokens of every sheet are in the log. If the API ever refuses the setting (HTTP 400 that mentions thinking), the code sends that request again once without it and logs a loud warning; fix or remove the key then.
 
 Write gemini_grid, gemini_ratio and gemini_size as the user asks; when the user names none of them, write 9, "4:5" and "1K" and say so in the reply.
 
@@ -50,6 +51,7 @@ Do NOT write reference_sheets, refs, ref_note, cf, cf_looks or a negative: they 
 - A failed sheet is retried ONCE; after that the run fails loudly. Nothing falls back to a full-price call, and nothing falls back to another provider.
 - Spending cap: GEMINI_MAX_SHEETS (default 40 sheets per run). Before sending, the log prints the expected cost per sheet and per run as a forecast; after each answer it logs the real tokens (input, image output, thinking, total) and the estimated cost.
 - The estimated cost is a calculation from tokens: the real charge is in Google AI Studio > Usage and billing. At the same sheet size one sheet costs about the same whatever it holds, so 9 pictures per sheet cost about 4/9 per picture of what the 2x2 layout (4 per sheet) did; a "2K" sheet costs more per sheet.
+- What costs money, biggest first: the image output of each sheet (a fixed number of tokens per sheet at the sheet size), then the hidden thinking tokens (cut by gemini_thinking "minimal"), then the input text (small). "batch" mode halves all of it, so it is the biggest saver when a reel can wait. Caching: Gemini caches repeated prompt beginnings by itself (implicit caching, nothing to switch on, and it only applies to long enough repeated prefixes); the input text is a tiny part of the cost, so it is not worth building anything for it. Do not add an explicit cache.
 
 ## After a run (how to read it)
 
@@ -60,7 +62,7 @@ Artifact `gemini-paid-api-report` (kept 14 days; uploaded even when the run fail
 - `upscaled/`: each panel after the upscaler (JPEG quality 95; the lossless PNGs are in the flow-images artifact)
 - the exact prompt of each sheet, `report.txt` and `report.json` (tokens, cost, sheet shapes, slicer and upscaler events)
 
-In batch mode the same debug files are saved on Drive under `<record>/report` and the batch is checked by the Gemini Check workflow. Grade the pictures at full size, one at a time (open each file; thumbnails hide errors), and name the cause when a panel is wrong (prompt, panel crossing, slicer cut, upscaler). On a 3x3 sheet also check that the slicer log says "columns cut by dividers, rows cut by dividers" (not "equal"), and that no panel has a magenta edge or a cut-off subject. Tell the lessons to the user; write a lesson into the rule files only when the user asks.
+In batch mode the same debug files are saved on Drive under `<record>/report` and the batch is checked by the Gemini Check workflow. Grade the pictures at full size, one at a time (open each file; thumbnails hide errors), and name the cause when a panel is wrong (prompt, panel crossing, slicer cut, upscaler, thinking level). On a 3x3 sheet also check that the slicer log says "columns cut by dividers, rows cut by dividers" (not "equal"), and that no panel has a magenta edge or a cut-off subject. Check the thinking tokens in the log too: with "minimal" they should be near zero. Tell the lessons to the user; write a lesson into the rule files only when the user asks.
 
 ## Checks before pushing (on top of the paid checks in `rules_common.md`)
 
