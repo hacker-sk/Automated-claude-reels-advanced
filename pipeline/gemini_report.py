@@ -154,6 +154,8 @@ def build(run, entries, up_events, up_info, extra_notes=None):
     A('Request type: %s' % ('batchGenerateContent (one batch job, half price, up to 24 h)' if batch else 'generateContent (one API request per sheet, answer comes back at once)'))
     A('Model %s | mode %s | sheet size asked %s | grid %dx%d | panel ratio %s | sheet ratio %s' % (
         run.get('model'), run.get('mode'), run.get('size'), run.get('rows', 0), run.get('cols', 0), run.get('panel_ratio'), run.get('sheet_ratio')))
+    A('Shapes: the SHEET is a %s image (%s), each final PANEL is %s (%s). The sheet ratio is the closest one the API supports to the whole grid.' % (
+        (run.get('sheet_shape') or '?').upper(), run.get('sheet_ratio'), (run.get('panel_shape') or '?').upper(), run.get('panel_ratio')))
     A('One sheet = ONE generated image that holds %d pictures (%s); it is cut apart afterwards. So %d pictures cost %d image generations.' % (
         run.get('rows', 1) * run.get('cols', 1), '%dx%d' % (run.get('rows', 1), run.get('cols', 1)), pics, run.get('sheets', 0)))
     A('')
@@ -186,9 +188,10 @@ def build(run, entries, up_events, up_info, extra_notes=None):
     for e in entries:
         s = e.get('slice') or {}
         if s:
-            A('  sheet %d try %d: sheet %s px, %s bytes returned, columns cut by %s, rows cut by %s, panels after cut %s' % (
-                e['sheet'], e['attempt'], 'x'.join(str(x) for x in e.get('sheet_px', [])), format(e.get('sheet_bytes', 0), ','),
-                s.get('how_x'), s.get('how_y'), ', '.join('%dx%d' % tuple(p) for p in s.get('panel_px', []))))
+            A('  sheet %d try %d: sheet %s px = %s (asked %s %s, %s), %s bytes returned, columns cut by %s, rows cut by %s, panels after cut %s' % (
+                e['sheet'], e['attempt'], 'x'.join(str(x) for x in e.get('sheet_px', [])), (s.get('sheet_shape') or '?').upper(),
+                (s.get('asked_shape') or '?').upper(), s.get('asked_ratio') or '?', 'MATCH' if s.get('shape_match') else 'DIFFERENT',
+                format(e.get('sheet_bytes', 0), ','), s.get('how_x'), s.get('how_y'), ', '.join('%dx%d' % tuple(p) for p in s.get('panel_px', []))))
     A('')
     A('UPSCALER (Real-ESRGAN on the runner CPU: free, no API)')
     if up_info:
