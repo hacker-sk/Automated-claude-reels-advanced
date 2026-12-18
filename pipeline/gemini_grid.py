@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Gemini PAID grid images for Hindi Shorts (shorts.yml, shorts_batch.yml / run_batch.sh and gemini_check.yml).
+"""Gemini PAID API grid images for Hindi Shorts (shorts.yml, shorts_batch.yml / run_batch.sh and gemini_check.yml).
+
+The pictures are made by API requests to the Gemini paid API (generateContent, or batchGenerateContent in batch mode). This is NOT the
+Google Flow app. Only the secret GEMINI_PAID_API_KEY is used, and only for these pictures; the voiceover and everything else use the
+free-tier GEMINI_API_KEY keys.
 
 Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
   "image_mode":   "gemini_paid"   (the package decides who makes the pictures: qwen, cloudflare, flow, flow_cloud or gemini_paid)
@@ -16,6 +20,10 @@ Commands: detect <package.json> | peek <package.json> | run --package F --prompt
 The only Gemini secret read here is GEMINI_PAID_API_KEY.
 The voice and word timing are made ONCE: in batch mode the run saves them on Drive (record/prep) and the render run takes them from there.
 A failed sheet is retried ONCE; after that the run fails loudly. Nothing falls back to a full-price call.
+
+RUN REPORT (pipeline/gemini_report.py): every API request is logged with its tokens, time and estimated cost; at the end of a "now" run the
+report (report.txt, report.json, the exact sheet prompts and the sheets as returned) is written to <out>/report and uploaded as the artifact
+gemini-paid-api-report; the short version goes to the run summary page.
 """
 import base64, datetime, io, json, math, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +34,7 @@ SUPPORTED = ['1:1', '3:2', '2:3', '3:4', '1:4', '4:1', '4:3', '4:5', '5:4', '1:8
 LAYOUT = {1: (1, 1), 2: (1, 2), 4: (2, 2), 9: (3, 3)}
 MODE_NAMES = {'gemini_paid', 'gemini', 'geminipaid', 'gemini_grid', 'paid_gemini'}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gemini_report as GR
 EXPIRE_H = 49
 CALLS = 0
 FAILED = []
@@ -42,11 +51,11 @@ class ApiError(Exception):
 
 
 def say(*a):
-    print(*a, flush=True)
+    print(' '.join(str(x) for x in a) + '\n', end='', flush=True)   # one write per line, so lines of parallel sheets never mix
 
 
 def die(msg):
-    say('::error::GEMINI PAID: ' + msg)
+    say('::error::GEMINI PAID API: ' + msg)
     sys.exit(1)
 
 
@@ -172,10 +181,14 @@ def api(method, url, body=None, timeout=300):
         raise ApiError(0, str(e)[:300])
 
 
+def max_sheets():
+    return int(os.environ.get('GEMINI_MAX_SHEETS') or 40)
+
+
 def count_calls(n):
     global CALLS
     CALLS += n
-    cap = int(os.environ.get('GEMINI_MAX_SHEETS') or 40)
+    cap = max_sheets()
     if CALLS > cap:
         die('spending cap reached: %d sheets in this run, the limit is %d (GEMINI_MAX_SHEETS). Nothing more was sent.' % (CALLS, cap))
 
@@ -188,7 +201,7 @@ def _gutter_runs(im, axis):
                              g.point(lambda v: 255 if v < 120 else 0))
     W, H = im.size
     prof = mask.resize((W, 1), Image.BOX) if axis == 'x' else mask.resize((1, H), Image.BOX)
-    vals = list(prof.getdata())
+    vals = list(prof.tobytes())
     runs, start = [], None
     for i, v in enumerate(vals):
         if v > 200 and start is None:
@@ -227,18 +240,24 @@ def _edges(im, axis, n):
     return edges, 'dividers'
 
 
-def slice_sheet(data, s, n):
+def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None):
     """Cuts the sheet into the n panels, each trimmed to the wanted ratio (gemini_ratio) around its centre, whatever the ratio is, and
-    enlarged to the wanted size (gemini_upscale) with the open-source Real-ESRGAN (pipeline/upscale.py)."""
+    enlarged to the wanted size (gemini_upscale) with the open-source Real-ESRGAN (pipeline/upscale.py). sheet_no / scenes only name the
+    pictures in the log; info (a dict) is filled with what the slicer did, for the run report."""
     from PIL import Image, ImageStat
     im = Image.open(io.BytesIO(data)).convert('RGB')
     W, H = im.size
+    if info is not None:
+        info['sheet_px'] = [W, H]
     if W < 256 or H < 256:
         raise Fail('sheet too small (%dx%d)' % (W, H))
     rows, cols = s['rows'], s['cols']
     xs, how_x = _edges(im, 'x', cols)
     ys, how_y = _edges(im, 'y', rows)
-    say('Gemini paid slicer: sheet %dx%d, columns cut by %s, rows cut by %s' % (W, H, how_x, how_y))
+    say('Gemini paid API slicer%s: sheet %dx%d, columns cut by %s, rows cut by %s' % (
+        (' (sheet %d)' % sheet_no) if sheet_no else '', W, H, how_x, how_y))
+    if info is not None:
+        info.update(how_x=how_x, how_y=how_y, panel_px=[])
     target = s['w'] / float(s['h'])
     panels = []
     for i in range(n):
@@ -259,14 +278,19 @@ def slice_sheet(data, s, n):
             p = p.crop((0, top, pw, top + nh))
         if max(ImageStat.Stat(p.convert('L')).stddev) < 4:
             raise Fail('panel %d is blank' % (i + 1))
-        mg = sum(1 for px in p.resize((32, 32)).getdata() if px[0] > 200 and px[2] > 200 and px[1] < 90)
+        px = p.resize((32, 32)).tobytes()
+        mg = sum(1 for k in range(0, len(px), 3) if px[k] > 200 and px[k + 2] > 200 and px[k + 1] < 90)
         if mg > 40:
             raise Fail('panel %d still contains divider colour (the cut is off)' % (i + 1))
+        if info is not None:
+            info['panel_px'].append([p.width, p.height])
         panels.append(p)
     up = s.get('upscale', 2048)   # records saved before this setting existed get the default
     if up:
         import upscale
-        panels = [upscale.upscale(p, up) for p in panels]
+        names = scenes or list(range(1, n + 1))
+        panels = [upscale.upscale(p, up, tag='sheet %s panel %d -> scene %d' % (sheet_no or '?', k + 1, names[k] if k < len(names) else k + 1))
+                  for k, p in enumerate(panels)]
     return panels
 
 
@@ -283,7 +307,7 @@ def load_prompts(pkg, path):
             if isinstance(d, list):
                 items = d
         except Exception as e:
-            say('::warning::GEMINI PAID: could not read the tagged prompts file, using the package scenes:', e)
+            say('::warning::GEMINI PAID API: could not read the tagged prompts file, using the package scenes:', e)
     if items is None:
         items = pkg.get('scenes') or []
     texts = []
@@ -299,7 +323,7 @@ def load_prompts(pkg, path):
     if not texts:
         die('no scenes / image prompts found in the package')
     if isinstance(pkg.get('scenes'), list) and len(pkg['scenes']) != len(texts):
-        say('::warning::GEMINI PAID: %d prompts but %d scenes in the package' % (len(texts), len(pkg['scenes'])))
+        say('::warning::GEMINI PAID API: %d prompts but %d scenes in the package' % (len(texts), len(pkg['scenes'])))
     return texts
 
 
@@ -375,6 +399,39 @@ def batch_results(op, keys):
     return res
 
 
+# ---------------------------------------------------------------- run report
+def run_info(texts, sheets, s, ratio):
+    return dict(mode=s['mode'], model=s['model'], size=s['size'], rows=s['rows'], cols=s['cols'], panel_ratio='%d:%d' % (s['w'], s['h']),
+                sheet_ratio=ratio, upscale=s['upscale'], scenes=len(texts), sheets=len(sheets), run_id=os.environ.get('GITHUB_RUN_ID', ''),
+                spending_cap_sheets=max_sheets())
+
+
+def say_preflight(texts, sheets, s):
+    """Prints what the run should cost BEFORE anything is sent."""
+    batch = s['mode'] == 'batch'
+    chars = [len(sheet_prompt([texts[j] for j in sh['scenes']], s)) for sh in sheets]
+    pre = GR.preflight(chars, sheets, s['size'], batch)
+    r = GR.rates()
+    tot = sum(p['usd'] for p in pre)
+    say('Gemini paid API: BEFORE sending: %d sheet(s) = %d API request(s); prompt sizes %s characters; spending cap %d sheets (GEMINI_MAX_SHEETS)' % (
+        len(sheets), len(sheets), ', '.join(format(c, ',') for c in chars), max_sheets()))
+    say('Gemini paid API: BEFORE sending: expected per sheet about %s (input ~%s tokens + %s image output tokens at size %s)%s; whole run about %s. '
+        'This is a forecast, the real token counts are logged after each answer.' % (
+            GR.money(pre[0]['usd'], r), format(pre[0]['input_tokens'], ','), format(pre[0]['image_tokens'], ','), s['size'],
+            ' at batch price (%.0f%%)' % (r['GEMINI_BATCH_FACTOR'] * 100) if batch else '', GR.money(tot, r)))
+
+
+def finish_report(texts, sheets, s, ratio, rdir):
+    """Prints the full report and saves it (report.txt / report.json / run summary page). Never fails the run."""
+    try:
+        import upscale
+        text, data = GR.build(run_info(texts, sheets, s, ratio), GR.LEDGER, upscale.events(), upscale.info())
+        say(text)
+        GR.save(rdir, text, data, GR.markdown(text, data))
+    except Exception as e:  # noqa
+        say('::warning::GEMINI PAID API: the run report could not be written (%s: %s); the pictures are not affected' % (type(e).__name__, str(e)[:200]))
+
+
 # ---------------------------------------------------------------- commands
 def cmd_detect(path):
     try:
@@ -392,7 +449,10 @@ def cmd_detect(path):
     out('mode', mode)
     pkg['image_mode'] = 'flow'   # the prepare job then makes the tagged prompts, voice and word timing as for Flow
     json.dump(pkg, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
-    say('::notice::Gemini paid images: mode %s, grid %dx%d, panel %d:%d, size %s, upscale to %s px, model %s' % (mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['upscale'] or 'off', s['model']))
+    say('::notice::Gemini paid API images: mode %s, grid %dx%d, panel %d:%d, size %s, upscale to %s px, model %s' % (
+        mode, s['rows'], s['cols'], s['w'], s['h'], s['size'], s['upscale'] or 'off', s['model']))
+    say('Gemini paid API: the pictures of this run are made by API requests with GEMINI_PAID_API_KEY (images only), not by the Google Flow app. '
+        'The prompt/voice steps after this one reuse the Flow prompt format internally; their log lines are relabelled "Gemini paid API".')
 
 
 def cmd_peek(path):
@@ -415,8 +475,8 @@ def cmd_fetch(rid, dest):
     rc(['copy', '%s/%s/prep' % (root(), rid), os.path.join(dest, 'prep')], check=False)
     n = len([x for x in os.listdir(os.path.join(dest, 'images')) if x.startswith('scene_')])
     if not n:
-        die('no Gemini pictures found on Drive for record %s' % rid)
-    say('Gemini paid: %d pictures and %d prep files fetched for %s' % (n, len(os.listdir(os.path.join(dest, 'prep'))), rid))
+        die('no Gemini paid API pictures found on Drive for record %s' % rid)
+    say('Gemini paid API: %d pictures and %d prep files fetched for %s' % (n, len(os.listdir(os.path.join(dest, 'prep'))), rid))
 
 
 def cmd_flowmode():
@@ -431,51 +491,126 @@ def cmd_flowmode():
     sys.stdout.write(json.dumps(pkg, ensure_ascii=False))
 
 
-def gen_sheet(sh, texts, s, ratio):
+def save_raw_sheet(data, rdir, sheet_no, attempt):
+    """The sheet exactly as the API returned it (re-saved as JPEG, about 100-250 KB), for debugging the slicer and the prompts."""
+    try:
+        from PIL import Image
+        d = os.path.join(rdir, 'sheets')
+        os.makedirs(d, exist_ok=True)
+        Image.open(io.BytesIO(data)).convert('RGB').save(os.path.join(d, 'sheet_%d_try_%d.jpg' % (sheet_no, attempt)), 'JPEG', quality=88, optimize=True)
+    except Exception as e:  # noqa
+        say('::warning::GEMINI PAID API: could not save the raw sheet %d for the debug files: %s' % (sheet_no, e))
+
+
+def gen_sheet(sh, texts, s, ratio, attempt=1, rdir=None):
+    """One API request (one sheet). Returns (panels, error). Every try is logged and added to the run report, also a failed one."""
+    n = sh['i'] + 1
+    scenes = [j + 1 for j in sh['scenes']]
     prompt = sheet_prompt([texts[j] for j in sh['scenes']], s)
+    e = {'sheet': n, 'attempt': attempt, 'scenes': scenes, 'prompt_chars': len(prompt), 'model': s['model'], 'http': None, 'ok': False, 'error': '',
+         'seconds': 0.0, 'usage': GR.usage_of(None), 'cost': {'total': 0.0, 'estimated_tokens': False}, 'finish': '', 'model_version': '',
+         'sent_at': datetime.datetime.utcnow().strftime('%H:%M:%S UTC')}
+    if rdir:
+        try:
+            os.makedirs(rdir, exist_ok=True)
+            with open(os.path.join(rdir, 'sheet_%d_prompt%s.txt' % (n, '' if attempt == 1 else '_try_%d' % attempt)), 'w', encoding='utf-8') as f:
+                f.write(prompt)
+        except Exception:
+            pass
+    say('Gemini paid API: sheet %d try %d: sending API request generateContent (scenes %s, %s characters, ratio %s, size %s, model %s)' % (
+        n, attempt, scenes, format(len(prompt), ','), ratio, s['size'], s['model']))
+    t0 = time.time()
+    err = None
+    panels = None
     try:
         resp = api('POST', '%s/models/%s:generateContent' % (API, s['model']), req_body(prompt, ratio, s['size']))
+        e['seconds'] = round(time.time() - t0, 1)
+        e['http'] = 200
+        e['usage'] = GR.usage_of(resp)
+        if e['usage']['source'] == 'api':
+            e['cost'] = GR.cost_of(e['usage'], batch=False, size=s['size'])
+        cands = (resp or {}).get('candidates') or []
+        e['finish'] = (cands[0].get('finishReason') or '') if cands else ''
+        e['model_version'] = (resp or {}).get('modelVersion', '')
+        u = e['usage']
+        say('Gemini paid API: sheet %d try %d: answer in %.1f s (HTTP 200, finish %s, model version %s); tokens: input %s, image output %s, thinking %s, total %s' % (
+            n, attempt, e['seconds'], e['finish'] or '-', e['model_version'] or '-', format(u['prompt'], ','), format(u['image_out'], ','),
+            format(u['thinking'], ','), format(u['total'], ',')) if u['source'] == 'api' else
+            'Gemini paid API: sheet %d try %d: answer in %.1f s (HTTP 200) but the API gave no token counts (usageMetadata missing)' % (n, attempt, e['seconds']))
         data = image_from(resp)
         if not data:
-            return None, why_none(resp)
-        return slice_sheet(data, s, len(sh['scenes'])), None
-    except (ApiError, Fail) as e:
-        return None, str(e)
-    except Exception as e:
-        return None, 'unusable image: ' + str(e)[:150]
+            err = why_none(resp)
+        else:
+            e['sheet_bytes'] = len(data)
+            if rdir:
+                save_raw_sheet(data, rdir, n, attempt)
+            info = {}
+            try:
+                panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=n, scenes=scenes, info=info)
+            finally:
+                e['slice'] = info
+                e['sheet_px'] = info.get('sheet_px', [])
+            e['ok'] = True
+    except (ApiError, Fail) as x:
+        err = str(x)
+        if isinstance(x, ApiError):
+            e['http'] = x.code
+        e['seconds'] = round(time.time() - t0, 1)
+    except Exception as x:  # noqa
+        err = 'unusable image: ' + str(x)[:150]
+        e['seconds'] = round(time.time() - t0, 1)
+    if err:
+        e['error'] = err
+        e['ok'] = False
+        panels = None
+        if e['usage']['source'] != 'api':
+            e['cost'] = {'total': 0.0, 'estimated_tokens': False}
+        say('::warning::GEMINI PAID API: sheet %d try %d failed after %.1f s: %s%s' % (
+            n, attempt, e['seconds'], err, ('; the answer WAS generated and is normally billed (est. %s)' % GR.money(e['cost']['total'])) if e['usage']['source'] == 'api' else ''))
+    GR.add(e)
+    say('Gemini paid API: ' + GR.entry_line(e))
+    return panels, err
 
 
 def run_now(texts, sheets, s, ratio, outdir):
     os.makedirs(os.path.join(outdir, 'images'), exist_ok=True)
+    rdir = os.path.join(outdir, 'report')
     todo = sheets
-    for attempt in (1, 2):
-        count_calls(len(todo))
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            results = list(ex.map(lambda sh: gen_sheet(sh, texts, s, ratio), todo))
-        bad = []
-        for sh, (panels, err) in zip(todo, results):
-            if err:
-                bad.append((sh, err))
-                continue
-            for j, p in zip(sh['scenes'], panels):
-                p.save(os.path.join(outdir, 'images', 'scene_%02d.png' % (j + 1)))
-        if not bad:
-            say('Gemini paid: all %d sheets done' % len(sheets))
-            return
-        for sh, err in bad:
-            say('::warning::GEMINI PAID: sheet %d (scenes %s) failed: %s' % (sh['i'] + 1, [j + 1 for j in sh['scenes']], err))
-        if attempt == 2:
-            break
-        time.sleep(20)
-        todo = [sh for sh, _ in bad]
-    die('sheets still failing after their one retry: ' + '; '.join('sheet %d: %s' % (sh['i'] + 1, err) for sh, err in bad) +
-        '. Nothing more was spent.')
+    bad = []
+    try:
+        for attempt in (1, 2):
+            count_calls(len(todo))
+            say('Gemini paid API: try %d: sending %d API request(s) for sheet(s) %s, 3 at the same time' % (attempt, len(todo), [sh['i'] + 1 for sh in todo]))
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                results = list(ex.map(lambda sh: gen_sheet(sh, texts, s, ratio, attempt, rdir), todo))
+            bad = []
+            for sh, (panels, err) in zip(todo, results):
+                if err:
+                    bad.append((sh, err))
+                    continue
+                for j, p in zip(sh['scenes'], panels):
+                    p.save(os.path.join(outdir, 'images', 'scene_%02d.png' % (j + 1)))
+            if not bad:
+                say('Gemini paid API: all %d sheets done' % len(sheets))
+                return
+            for sh, err in bad:
+                say('::warning::GEMINI PAID API: sheet %d (scenes %s) failed: %s' % (sh['i'] + 1, [j + 1 for j in sh['scenes']], err))
+            if attempt == 2:
+                break
+            say('Gemini paid API: retrying the failed sheet(s) once after 20 s (a retry is a new paid request)')
+            time.sleep(20)
+            todo = [sh for sh, _ in bad]
+        die('sheets still failing after their one retry: ' + '; '.join('sheet %d: %s' % (sh['i'] + 1, err) for sh, err in bad) +
+            '. Nothing more was spent.')
+    finally:
+        finish_report(texts, sheets, s, ratio, rdir)
 
 
 def run_batch(pkg, texts, sheets, s, ratio, opt):
     conf()
     origin = opt.get('--origin') or 'standalone'
     prep = opt.get('--prep')
+    rdir = os.path.join(opt.get('--out', 'gemini_out'), 'report')
     rid = time.strftime('%Y%m%d-%H%M%S', time.gmtime()) + '-' + (os.environ.get('GITHUB_RUN_ID') or 'local')
     if origin == 'batch' and opt.get('--name'):
         rid += '-' + re.sub(r'[^A-Za-z0-9_-]+', '_', opt['--name'])[:40]
@@ -486,10 +621,11 @@ def run_batch(pkg, texts, sheets, s, ratio, opt):
     # from Drive, so no second voice is made. Saved BEFORE the batch is submitted, so a failure here costs nothing.
     if prep and os.path.isdir(prep) and any(x.startswith('shorts_flow') for x in os.listdir(prep)):
         rc(['copy', prep, '%s/%s/prep' % (root(), rid), '--include', 'shorts_flow*'])
-        say('Gemini paid: voice, word timing and tagged prompts saved on Drive (record %s/prep)' % rid)
+        say('Gemini paid API: voice, word timing and tagged prompts saved on Drive (record %s/prep)' % rid)
     else:
-        say('::warning::GEMINI PAID: no prepared voice found to save; the render run will make the voice itself')
+        say('::warning::GEMINI PAID API: no prepared voice found to save; the render run will make the voice itself')
     items = [('sheet_%d' % sh['i'], req_body(sheet_prompt([texts[j] for j in sh['scenes']], s), ratio, s['size'])) for sh in sheets]
+    say('Gemini paid API: submitting ONE batch job (batchGenerateContent) with %d sheet request(s), model %s' % (len(items), s['model']))
     name = submit_batch(s['model'], items)
     rec = {'id': rid, 'created': int(time.time()), 'status': 'pending', 'settings': s, 'texts': texts, 'sheets': sheets,
            'batch': {'name': name, 'idx': [sh['i'] for sh in sheets], 'submitted': int(time.time())},
@@ -499,7 +635,18 @@ def run_batch(pkg, texts, sheets, s, ratio, opt):
         put_json('%s/record.json' % rid, rec)
     except Exception as e:
         die('batch %s WAS SUBMITTED but its Drive record could not be saved (%s). Note the job name.' % (name, e))
-    say('::notice::Gemini paid batch submitted: %s (%d sheets). Record %s. gemini_check.yml renders the reel when it is done.' % (name, len(sheets), rid))
+    say('::notice::Gemini paid API batch submitted: %s (%d sheets). Record %s. gemini_check.yml renders the reel when it is done. '
+        'Tokens and cost are logged there when the batch finishes.' % (name, len(sheets), rid))
+    try:
+        os.makedirs(rdir, exist_ok=True)
+        for sh in sheets:
+            with open(os.path.join(rdir, 'sheet_%d_prompt.txt' % (sh['i'] + 1)), 'w', encoding='utf-8') as f:
+                f.write(sheet_prompt([texts[j] for j in sh['scenes']], s))
+        with open(os.path.join(rdir, 'report.txt'), 'w', encoding='utf-8') as f:
+            f.write('Gemini paid API batch submitted: %s\nrecord %s, %d sheets, model %s, size %s\nTokens and the estimated cost are logged by Gemini Check when the batch finishes.\n' % (
+                name, rid, len(sheets), s['model'], s['size']))
+    except Exception:
+        pass
     out('record', rid)
 
 
@@ -511,8 +658,11 @@ def cmd_run(args):
     per = s['rows'] * s['cols']
     sheets = [{'i': i, 'scenes': list(range(k, min(k + per, len(texts)))), 'ok': False, 'tries': 1} for i, k in enumerate(range(0, len(texts), per))]
     ratio = sheet_ratio(s)
-    say('Gemini paid: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, upscale to %s px, mode %s, model %s' %
+    say('Gemini paid API: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, upscale to %s px, mode %s, model %s' %
         (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['upscale'] or 'off', s['mode'], s['model']))
+    say('Gemini paid API: key GEMINI_PAID_API_KEY is %s in this step (value never printed). It is used for these picture requests only; '
+        'the voiceover and everything else use the free-tier GEMINI_API_KEY keys in other steps.' % ('present' if os.environ.get('GEMINI_PAID_API_KEY', '').strip() else 'MISSING'))
+    say_preflight(texts, sheets, s)
     if s['mode'] == 'now':
         run_now(texts, sheets, s, ratio, opt.get('--out', 'gemini_out'))
     else:
@@ -523,7 +673,7 @@ def fail_rec(rec, rid, msg):
     rec['status'] = 'failed'
     rec['error'] = msg
     put_json('%s/record.json' % rid, rec)
-    say('::error::GEMINI PAID BATCH FAILED: package record %s, job %s: %s. Nothing was regenerated at full price.' % (rid, (rec.get('batch') or {}).get('name'), msg))
+    say('::error::GEMINI PAID API BATCH FAILED: package record %s, job %s: %s. Nothing was regenerated at full price.' % (rid, (rec.get('batch') or {}).get('name'), msg))
     FAILED.append(rid)
 
 
@@ -545,7 +695,7 @@ def check_one(rid):
     if st == 'wait':
         if age_h > EXPIRE_H:
             return fail_rec(rec, rid, 'not finished after %d h (Gemini batch jobs expire after 48 h)' % EXPIRE_H)
-        say('%s: batch %s still running (%.1f h)' % (rid, b['name'], age_h))
+        say('%s: Gemini paid API batch %s still running (%.1f h)' % (rid, b['name'], age_h))
         return
     if st.startswith('dead'):
         return fail_rec(rec, rid, st)
@@ -560,10 +710,17 @@ def check_one(rid):
                 raise Fail('no result returned for this sheet')
             if it.get('error'):
                 raise Fail('API error ' + json.dumps(it['error'])[:200])
+            u = GR.usage_of(it.get('response'))
+            c = GR.cost_of(u, batch=True, size=s['size'])
+            sh['usage'] = u
+            sh['cost_usd'] = c['total']
+            say('%s: Gemini paid API batch, sheet %d: tokens input %s, image output %s, thinking %s, total %s; estimated %s at batch price%s' % (
+                rid, i + 1, format(u['prompt'], ','), format(u['image_out'], ','), format(u['thinking'], ','), format(u['total'], ','), GR.money(c['total']),
+                ' (token counts not given by the API, published per-picture tokens used)' if c['estimated_tokens'] else ''))
             data = image_from(it.get('response'))
             if not data:
                 raise Fail(why_none(it.get('response')))
-            panels = slice_sheet(data, s, len(sh['scenes']))
+            panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=i + 1, scenes=[j + 1 for j in sh['scenes']])
         except Fail as e:
             bad.append((i, str(e)))
             continue
@@ -576,6 +733,17 @@ def check_one(rid):
             p.save(os.path.join(d, 'scene_%02d.png' % (j + 1)))
         rc(['copy', d, '%s/%s/images' % (root(), rid)])
         sh['ok'] = True
+    try:
+        import upscale
+        ev = upscale.events()
+        if ev:
+            say('%s: upscaler: %d pictures, Real-ESRGAN ok %d, plain Lanczos because of an ERROR %d' % (
+                rid, len(ev), sum(1 for x in ev if x['method'] == 'Real-ESRGAN'), sum(1 for x in ev if 'FAILED' in x['method'])))
+            for x in ev:
+                if x.get('error'):
+                    say('::warning::%s: upscaler error for %s: %s' % (rid, x['tag'], x['error']))
+    except Exception:
+        pass
     if bad:
         final = [(i, m) for i, m in bad if rec['sheets'][i]['tries'] >= 2]
         if final:
@@ -592,6 +760,11 @@ def check_one(rid):
         return
     rec['status'] = 'ready'
     put_json('%s/record.json' % rid, rec)
+    costs = [x.get('cost_usd', 0.0) for x in rec['sheets'] if 'cost_usd' in x]
+    if costs:
+        scenes = len(rec.get('texts') or []) or 1
+        say('%s: Gemini paid API batch total: %d sheets, estimated %s (about %s per sheet, %s per picture, batch price). Check Google AI Studio > Usage and billing for the real charge.' % (
+            rid, len(costs), GR.money(sum(costs)), GR.money(sum(costs) / len(costs)), GR.money(sum(costs) / scenes)))
     say('%s: all %d sheets are ready, images on Drive' % (rid, len(rec['sheets'])))
 
 
@@ -628,7 +801,7 @@ def dispatch_batch(items):
                             '-f', 'message=Gemini images ready: %s [skip ci]' % base, '-f', 'content=' + content, '-f', 'branch=main'],
                            capture_output=True)
         if r.returncode != 0:
-            say('::error::GEMINI PAID: could not put %s back into jobs/batch: %s' % (base, r.stderr.decode('utf-8', 'replace')[:300]))
+            say('::error::GEMINI PAID API: could not put %s back into jobs/batch: %s' % (base, r.stderr.decode('utf-8', 'replace')[:300]))
             FAILED.append(rid)
             continue
         rec['status'] = 'dispatched'
@@ -638,7 +811,7 @@ def dispatch_batch(items):
     if started:
         r = subprocess.run(['gh', 'workflow', 'run', 'shorts_batch.yml', '--ref', 'main'], capture_output=True)
         if r.returncode != 0:
-            say('::error::GEMINI PAID: could not start Shorts Batch: %s. Run it by hand.' % r.stderr.decode('utf-8', 'replace')[:300])
+            say('::error::GEMINI PAID API: could not start Shorts Batch: %s. Run it by hand.' % r.stderr.decode('utf-8', 'replace')[:300])
             FAILED.append('shorts_batch')
 
 
@@ -677,7 +850,7 @@ def dispatch_next(ids):
     r = subprocess.run(['gh', 'workflow', 'run', 'shorts.yml', '--ref', os.environ.get('GH_REF') or 'main', '--json'],
                        input=payload.encode(), capture_output=True)
     if r.returncode != 0:
-        say('::error::GEMINI PAID: could not start Hindi Shorts for %s: %s' % (rid, r.stderr.decode('utf-8', 'replace')[:300]))
+        say('::error::GEMINI PAID API: could not start Hindi Shorts for %s: %s' % (rid, r.stderr.decode('utf-8', 'replace')[:300]))
         FAILED.append(rid)
         return
     rec['status'] = 'dispatched'
@@ -692,7 +865,7 @@ def cmd_check():
         say('No RCLONE_CONF, nothing to check')
         return
     ids = list_ids()
-    say('Gemini paid records on Drive: %d' % len(ids))
+    say('Gemini paid API records on Drive: %d' % len(ids))
     for rid in ids:
         try:
             check_one(rid)
