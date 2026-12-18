@@ -7,8 +7,12 @@ free-tier GEMINI_API_KEY keys.
 
 Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
   "image_mode":   "gemini_paid"   (the package decides who makes the pictures: qwen, cloudflare, flow, flow_cloud or gemini_paid)
-  "gemini_grid":  1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns)      default 4
-  "gemini_ratio": any width:height like "1:1", "2:3", "3:5", "4:5"  of ONE final picture      default "1:1"
+  "gemini_grid":  1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns)      default 9 (3x3)
+  "gemini_ratio": any width:height like "1:1", "2:3", "3:5", "4:5"  of ONE final picture      default "4:5"
+                  (the sheet is asked in the closest ratio the API supports to the whole grid: 3x3 panels of 4:5 = a 4:5 sheet;
+                  the reel renderer also takes the shape of the picture window from this key, see pipeline/look_patch.py)
+  "gemini_divider": thickness of the magenta divider lines in percent of the sheet width, 0.5 to 4      default 2 for sheets of up to 4 panels,
+                  1 for bigger sheets (thin on purpose: the space is for the pictures, the slicer only needs a clear line)
   "gemini_size":  "1K" (default) | "2K" | "4K"      size of the whole SHEET asked from Gemini (keep 1K: the upscaler below restores the detail)
   "gemini_upscale": "2K" (default) | "1K" | "4K" | a number | "off"   long edge of every final picture; each sliced panel is enlarged with the
                   open-source Real-ESRGAN (pipeline/upscale.py, CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
@@ -71,7 +75,7 @@ def norm_mode(v):
 
 
 def settings(pkg):
-    g = pkg.get('gemini_grid', 4)
+    g = pkg.get('gemini_grid', 9)
     m = re.match(r'^\s*(\d)\s*[x\u00d7]\s*(\d)\s*$', str(g))
     if m:
         rows, cols = int(m.group(1)), int(m.group(2))
@@ -82,7 +86,7 @@ def settings(pkg):
             die('gemini_grid "%s" must be 1, 2, 4, 9 or rows x columns like 2x2' % g)
     if not (1 <= rows <= 4 and 1 <= cols <= 4):
         die('gemini_grid "%s": rows and columns must be 1 to 4' % g)
-    m = re.match(r'^\s*(\d+)\s*:\s*(\d+)\s*$', str(pkg.get('gemini_ratio') or '1:1'))
+    m = re.match(r'^\s*(\d+)\s*:\s*(\d+)\s*$', str(pkg.get('gemini_ratio') or '4:5'))
     if not m:
         die('gemini_ratio must look like 2:3 (width:height)')
     w, h = int(m.group(1)), int(m.group(2))
@@ -94,11 +98,17 @@ def settings(pkg):
         die('gemini_mode must be batch or now')
     model = str(pkg.get('gemini_model') or os.environ.get('GEMINI_MODEL') or MODEL)
     try:
+        gutter = float(pkg.get('gemini_divider') or (2.0 if rows * cols <= 4 else 1.0))
+    except (TypeError, ValueError):
+        die('gemini_divider must be a number (percent of the sheet width), for example 1')
+    if not 0.5 <= gutter <= 4:
+        die('gemini_divider must be between 0.5 and 4 (percent of the sheet width)')
+    try:
         import upscale
         up = upscale.target_of(pkg.get('gemini_upscale', '2K'))
     except ValueError as e:
         die(str(e))
-    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up)
+    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up, gutter=gutter)
 
 
 def sheet_ratio(s):
@@ -131,16 +141,36 @@ def layout_text(s, ratio):
 GUTTER = (255, 0, 255)   # flat magenta divider colour: never part of the art, so the slicer can find the cut lines exactly
 
 
+def fit_shape_words(texts, s):
+    """The ONE ART STYLE sentence of a package says 'square frame'. When the panels are not square, those words are changed to the real shape,
+    so the model does not compose a square picture inside a 4:5 panel. Only the phrases 'square frame' and 'square 1:1' are touched (a scene
+    that says 'a square window' keeps it). Returns (texts, how many scene texts were changed)."""
+    w, h = s['w'], s['h']
+    if shape_of(w, h) == 'square':
+        return texts, 0
+    shape = '%d:%d %s frame' % (w, h, shape_of(w, h))
+    plain = '%d:%d' % (w, h)
+    outl, n = [], 0
+    for t in texts:
+        u = re.sub(r'(?i)\bsquare frame\b', lambda m: shape, t)
+        u = re.sub(r'(?i)\bsquare 1:1\b', lambda m: plain, u)
+        n += 1 if u != t else 0
+        outl.append(u)
+    return outl, n
+
+
 def sheet_prompt(texts, s):
     rows, cols = s['rows'], s['cols']
     cells = rows * cols
     if cells == 1:
         return texts[0].strip()
+    gut = s.get('gutter') or (2.0 if cells <= 4 else 1.0)   # records saved before this setting existed get the old 2% for 2x2
     head = (
         'Create ONE single image that is a precise contact sheet of %d row(s) x %d column(s) = %d panels. '
         'LAYOUT RULES (very important, the image is cut apart by a program afterwards): '
         '(1) All %d panels are exactly the same size and have the proportions %d:%d (width:height). '
-        '(2) The panels are separated by straight dividers of FLAT PURE MAGENTA (RGB 255,0,255), each about 2%% of the image width wide, '
+        '(2) The panels are separated by straight, THIN dividers of FLAT PURE MAGENTA (RGB 255,0,255), each only about %s%% of the image width wide '
+        '(no thicker, so the panels keep almost the whole sheet), but always solid, clearly visible and unbroken, '
         'perfectly horizontal or perfectly vertical, the same width everywhere, with no gradient, no shadow and no texture. '
         'The magenta appears ONLY in these dividers, never inside a panel. '
         '(3) The outer edge of the image has NO border and no margin: the outer panels run right to the image edge. '
@@ -148,7 +178,7 @@ def sheet_prompt(texts, s):
         'with the same characters, the same faces and the same colour palette in every panel. Nothing from one panel crosses into another panel or touches a divider: '
         'keep every subject and its limbs, objects and shadows well inside its own panel with a small safe margin. '
         '(5) No text, captions, numbers, frames, rounded corners, borders or watermarks anywhere. '
-        'Reading order is left to right, then top to bottom.' % (rows, cols, cells, cells, s['w'], s['h']))
+        'Reading order is left to right, then top to bottom.' % (rows, cols, cells, cells, s['w'], s['h'], '%g' % gut))
     parts = []
     for i in range(cells):
         r, c = divmod(i, cols)
@@ -705,6 +735,10 @@ def cmd_run(args):
     pkg = json.load(open(opt['--package'], encoding='utf-8'))
     s = settings(pkg)
     texts = load_prompts(pkg, opt.get('--prompts'))
+    texts, changed = fit_shape_words(texts, s)
+    if changed:
+        say('Gemini paid API: the words "square frame" in the style sentence were changed to the real panel shape (%d:%d) in %d scene text(s)' % (
+            s['w'], s['h'], changed))
     per = s['rows'] * s['cols']
     sheets = [{'i': i, 'scenes': list(range(k, min(k + per, len(texts)))), 'ok': False, 'tries': 1} for i, k in enumerate(range(0, len(texts), per))]
     ratio = sheet_ratio(s)
@@ -712,6 +746,10 @@ def cmd_run(args):
         (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['upscale'] or 'off', s['mode'], s['model']))
     say('Gemini paid API: sheet layout: ' + layout_text(s, ratio) + ('; the sheet shape is the closest ratio the API supports to %dx%d panels of %d:%d' % (
         s['rows'], s['cols'], s['w'], s['h'])))
+    if per > 1:
+        say('Gemini paid API: dividers: flat magenta lines of about %g%% of the sheet width (thin on purpose, the panels keep the space); '
+            'the last sheet holds %d picture(s)%s' % (
+                s['gutter'], len(sheets[-1]['scenes']), '' if len(sheets[-1]['scenes']) == per else ', the other %d panel(s) are grey filler but still billed' % (per - len(sheets[-1]['scenes']))))
     say('Gemini paid API: key GEMINI_PAID_API_KEY is %s in this step (value never printed). It is used for these picture requests only; '
         'the voiceover and everything else use the free-tier GEMINI_API_KEY keys in other steps.' % ('present' if os.environ.get('GEMINI_PAID_API_KEY', '').strip() else 'MISSING'))
     say_preflight(texts, sheets, s)
