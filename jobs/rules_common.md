@@ -83,9 +83,9 @@ EFFORT: for every line decide in the plan what it really means and pick a specif
 
 LIGHT IS NOT FIXED: a golden-hour sun with an amber sky and a gold rim is one possible light, not the default of the style. Choose the light of every picture from the time of day and the place of that moment in the story (clear daylight, bright morning, overcast, workshop or room light, a lamp, dusk, night with a moon, a phone glow) and let it change as the story moves, so a reel is not lit the same way in every picture. Never copy the light of a reference picture into other scenes; take only the look of the characters, the objects and their placing. Change the shot size at least every second picture (close on a face, medium, medium-wide, wide establishing, low angle, raised angle) and change the part of the place with it; never repeat a framing sentence in two pictures in a row.
 
-### POSITIVE WORDS, NO TEXT
+### POSITIVE WORDS
 
-Write only what is visible, in positive words. The models draw writing very well, so a signboard, banner, book page, phone screen or letter WOULD show text: write such an object only as 'a signboard with simple scribbled lines' and never ask for words, letters, numbers or logos (the renderer adds the captions). Soften only what is really graphic; show a hard beat by what is left behind. No real people, brands, nudity or gore.
+Write only what is visible, in positive words. Soften only what is really graphic; show a hard beat by what is left behind. No real people, brands, nudity or gore.
 
 ## PICTURES FOR THE PAID PROVIDERS (Gemini paid API, Flow Laptop, Flow Cloud)
 
@@ -94,11 +94,11 @@ These providers (image_mode "gemini_paid", "flow", "flow_cloud") are paid, high-
 How to write a paid prompt:
 
 1. Describe in natural prose what the picture shows: who or what is there, what is happening, where, in what light and mood, as a director would brief an artist. Keep the fields (framing, characters, action, setting, light, mood; the renderer merges them into one text), one clear subject and action per picture.
-2. Keep the ONE ART STYLE sentence in image_defaults.style, the Indian audience choice, a light that fits each picture, a varied shot size, positive words only and no writing in the picture (all above).
+2. Keep the ONE ART STYLE sentence in image_defaults.style, the Indian audience choice, a light that fits each picture, a varied shot size, positive words only (all above).
 3. CONSISTENCY still matters, because these models have no memory between pictures: paste each returning character's, place's and object's look in the same words in every picture where it returns (age, build, face, hair, clothes and colors), including pictures that land in different sheets or batches.
 4. Length is a guideline, not a puzzle: about 500 to 1400 characters per scene; never pad and never trim a returning look to fit.
 5. The sheets, panels and grid system exist ONLY for image_mode "gemini_paid" (see `rules_gemini_paid.md`); Flow Laptop and Flow Cloud make one picture per prompt and have no grid.
-6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no text, no real people, brands, nudity or gore; and the provider file's own checks are done.
+6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no real people, brands, nudity or gore; and the provider file's own checks are done.
 
 ## SCRIPT QUEUE (Speak app)
 
