@@ -13,11 +13,14 @@ the renderer simply makes that picture itself. Every picture is also kept under 
 artifact qwen-pictures. A picture it cannot make is marked failed and the renderer makes it itself (Qwen live, then Cloudflare and the other
 fallbacks), so a prefetch problem never costs a reel. The worker stops when the stop file appears (run_batch.sh writes it at the end) and
 starts no new reel after BATCH_DEADLINE (epoch seconds, the batch's time budget).
+Packages whose image_mode asks for paid Gemini grids (gemini_paid) are skipped: their pictures are not made by Qwen.
 Environment: QWEN_CACHE_DIR (required), QWEN_PREFETCH_W / QWEN_PREFETCH_H (default 1024 x 1024, the square reel layout), the QWEN_* values.
 """
 import glob
 import hashlib
+import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -28,9 +31,20 @@ sys.path.insert(0, ROOT)
 
 from pipeline import package, qwen_cache, qwen_modal  # noqa: E402
 
+GEMINI_MODES = {'gemini_paid', 'gemini', 'geminipaid', 'gemini_grid', 'paid_gemini'}
+
 
 def log(*a):
     print('[prefetch]', *a, flush=True)
+
+
+def gemini_package(raw):
+    """True when the package says image_mode gemini_paid (the paid Gemini grid makes its pictures, not Qwen)."""
+    try:
+        d = json.loads(raw)
+    except Exception:  # noqa
+        return False
+    return isinstance(d, dict) and re.sub(r'[\s-]+', '_', str(d.get('image_mode') or '').strip().lower()) in GEMINI_MODES
 
 
 def heartbeat(d):
@@ -92,6 +106,9 @@ def main():
         for f, raw, sig in todo:
             seen.add(sig)
             name = os.path.basename(f)
+            if gemini_package(raw):
+                log(name + ': image_mode is paid Gemini, no Qwen pictures planned')
+                continue
             try:
                 pkg = package.parse(molded(raw))
                 scenes = pkg['scenes']
