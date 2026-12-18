@@ -61,7 +61,7 @@ CONSISTENCY: one art style for the whole reel (see ONE ART STYLE below), the sam
 
 ## PICTURES FOR EVERY PROVIDER
 
-These rules are the same for every image provider, paid or weak.
+These rules are the same for every image provider, paid or weak, except where a rule says it is only for the weak providers.
 
 ### ONE ART STYLE
 
@@ -86,6 +86,10 @@ LIGHT IS NOT FIXED: a golden-hour sun with an amber sky and a gold rim is one po
 ### POSITIVE WORDS
 
 Write only what is visible, in positive words. Soften only what is really graphic; show a hard beat by what is left behind. No real people, brands, nudity or gore.
+
+### NO TEXT IN THE PICTURE (Qwen, Cloudflare and the free providers only)
+
+This rule is for the weak providers only (image_mode "qwen" and "cloudflare", with the free providers pollinations and hfspace). The Gemini paid API, Flow Laptop and Flow Cloud have no such rule. For the weak providers: the models draw writing very well, so a signboard, banner, book page, phone screen or letter WOULD show text: write such an object only as 'a signboard with simple scribbled lines' and never ask for words, letters, numbers or logos (the renderer adds the captions). The guard about words that imply writing is in the provider file.
 
 ## PICTURES FOR THE PAID PROVIDERS (Gemini paid API, Flow Laptop, Flow Cloud)
 
