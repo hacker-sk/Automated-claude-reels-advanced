@@ -1,6 +1,8 @@
 # Provider: Gemini paid API (image_mode "gemini_paid")
 
-Read `rules_common.md` and `rules_pictures.md` first. This file holds what is specific to pictures made by the Gemini paid API.
+Read `rules_common.md` first (every package; for pictures read PICTURES FOR EVERY PROVIDER and PICTURES FOR THE PAID PROVIDERS). This file holds what is specific to pictures made by the Gemini paid API.
+
+This is a paid, high-quality model: write plain descriptive prompts of what each scene shows, as `rules_common.md` says. The render failure guards, the AUDIT, the count lines and the foreground lines of the weak providers (`rules_qwen_modal.md`, `rules_cloudflare.md`) are NOT used here. The sheet and panel (grid) system below exists ONLY in this mode.
 
 ## What it is (and what it is not)
 
@@ -27,10 +29,10 @@ Do NOT write reference_sheets, refs, ref_note, cf, cf_looks or a negative: they 
 - Each sheet is ONE image: a contact sheet whose panels are separated by flat pure magenta dividers (RGB 255,0,255); a program cuts it apart afterwards, trims each panel to gemini_ratio around its centre, and upscales it. A panel that is blank, or still holds divider colour, makes the sheet fail.
 - Every panel must be its own complete, full-frame picture in exactly the same art style, with the same characters, faces and colour palette in every panel; nothing from one panel may cross into another. So: keep every subject and its limbs, objects and shadows well inside its own panel with a small safe margin, and paste the fixed look of a returning figure into every prompt, in the same words (as in `rules_common.md`, CONSISTENCY).
 - Never write magenta, pink or any divider-like flat colour band as a scene colour or foreground.
-- No text, captions, numbers, frames, borders or watermarks in a panel (same as POSITIVE WORDS, NO TEXT).
+- No text, captions, numbers, frames, borders or watermarks in a panel (same as POSITIVE WORDS, NO TEXT in `rules_common.md`).
 - The sheet shape the API gets is the supported ratio closest to the whole grid (a 1x2 grid of square panels asks for a 16:9 landscape sheet); the panels are still cut to gemini_ratio. Logs say whether each sheet is portrait, landscape or square and whether the returned shape matched.
-- Text length: the merged Flow-format text of a scene is warned about above 3500 characters; keep scenes inside the limits of `rules_pictures.md` (guards and the CHECK) rather than at that cap. Qwen mode words (TOON, FAST, QUALITY) do not apply here.
-- SHAPE: the ONE ART STYLE sentence in `rules_pictures.md` says 'square frame'. With gemini_ratio "1:1" it fits. If the user asks for another gemini_ratio, say in the reply that the style sentence names a square and ask whether to change that one word for this package.
+- Text length: the merged Flow-format text of a scene is warned about above 3500 characters; keep scenes to about 500 to 1400 characters of plain description (PICTURES FOR THE PAID PROVIDERS in `rules_common.md`). Qwen mode words (TOON, FAST, QUALITY) do not apply here.
+- SHAPE: the ONE ART STYLE sentence in `rules_common.md` says 'square frame'. With gemini_ratio "1:1" it fits. If the user asks for another gemini_ratio, say in the reply that the style sentence names a square and ask whether to change that one word for this package.
 
 ## Cost and safety
 
@@ -47,9 +49,9 @@ Artifact `gemini-paid-api-report` (kept 14 days; uploaded even when the run fail
 - `upscaled/`: each panel after the upscaler (JPEG quality 95; the lossless PNGs are in the flow-images artifact)
 - the exact prompt of each sheet, `report.txt` and `report.json` (tokens, cost, sheet shapes, slicer and upscaler events)
 
-In batch mode the same debug files are saved on Drive under `<record>/report` and the batch is checked by the Gemini Check workflow. Grade the pictures as in `rules_qwen_modal.md` AFTER A RUN (full size, one at a time), and name the cause when a panel is wrong (prompt, panel crossing, slicer cut, upscaler).
+In batch mode the same debug files are saved on Drive under `<record>/report` and the batch is checked by the Gemini Check workflow. Grade the pictures at full size, one at a time (open each file; thumbnails hide errors), and name the cause when a panel is wrong (prompt, panel crossing, slicer cut, upscaler). Tell the lessons to the user; write a lesson into the rule files only when the user asks.
 
-## Checks before pushing (on top of the CHECK in `rules_pictures.md`)
+## Checks before pushing (on top of the paid checks in `rules_common.md`)
 
 1. image_mode is "gemini_paid" and gemini_mode, gemini_grid, gemini_ratio and gemini_size are written as the user asked.
 2. Every returning figure's look is pasted in the same words in every scene, including scenes that fall in different sheets.
