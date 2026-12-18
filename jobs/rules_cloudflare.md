@@ -15,7 +15,7 @@ Use image_mode "cloudflare" ONLY when the user asks for Cloudflare or for the fr
 
 Cloudflare is also the first fallback when Qwen or a Flow setup fails for a picture; then the text is trimmed or molded automatically (see `rules_qwen_modal.md`, FALLBACK TRIMMING, and `rules_flow_laptop.md`, the molder).
 
-The Cloudflare behaviour rules below come from the Cloudflare mode rules of `jobs/package.json` as of 2026-12-09 (git commit 17fe49a, when Cloudflare was the main provider), without the lists of graded runs and scene numbers. The picture look is the storybook look of `rules_common.md` and the guards below; the old stickman pictogram look is kept at the bottom only for a user who asks for it.
+The Cloudflare behaviour rules below come from the Cloudflare mode rules of `jobs/package.json` as of 2026-12-09 (git commit 17fe49a, when Cloudflare was the main provider), without the lists of graded runs and scene numbers. The picture look is the saved art style of `rules_common.md` (ONE ART STYLE) and the guards below.
 
 ## The model
 
@@ -31,7 +31,7 @@ There is no negative field in this mode: the same points are covered in positive
 - LENGTH: what is sent (reference note + merged text) is at most 2000 characters, aim for 1100 to 1700. The note costs about 100 to 450 characters depending on the number of references. Nothing is cut for you: a longer scene stops the run.
 - Describe every figure and every recurring object in the characters field of the scenes where it appears.
 
-## FLUX.2 klein behaviour (applies with the storybook look)
+## FLUX.2 klein behaviour (applies with the saved art style)
 
 - PASTE EVERY LOOK EVERY TIME: every recurring character AND every recurring object gets its full look in the same words each time it appears in characters or action, even when its sheet is attached. A bare name ('the pot', 'the axe') was drawn as a grey metal pot. Use the sheet's label exactly ('the golden axe'): the renderer finds the sheets a scene needs by those names.
 - ONE RELATION PER PICTURE: one subject doing one thing. No balance, tilt, 'left end and right end', 'same height' or 'higher than'. Two similar objects in one picture blend: show them one per picture, or make them differ strongly in color and material and keep them apart. Never more than two similar objects in one picture. A flying object drew a ghost second copy in the water: show a mid-air object against the sky with the water far below, or show only its result, and let the narration carry the throw. A held object is held in one hand or two hands, and sits in front of the body.
@@ -49,11 +49,11 @@ These rules exist because the picture models of this file are small, free or ope
 
 ### USER-GIVEN ART STYLE IS A ONE-TIME OVERRIDE
 
-When the user gives a new art style (a reference image or a written description) or tells you to write the image prompts in a new art style, write that package's prompts in the user's art style and do not use the ONE ART STYLE of `rules_common.md` for that package (the style sentence, the cue sentence, and every other art-style-specific wording). The request is for that one package only: never swap the new style into the code, into settings files or into these rule files, and never overwrite the art style stored in them; the next package goes back to it. Save the user's style for reuse only when the user explicitly says to save it, and then only in the place the user names.
+When the user gives a new art style (a reference image or a written description) or tells you to write the image prompts in a new art style, write that package's prompts in the user's art style and do not use a saved art style of `rules_common.md` for that package (the style sentence, the cue sentence, and every other art-style-specific wording). The request is for that one package only: never swap the new style into the code, into settings files or into these rule files, and never overwrite a saved art style; the next package goes back to the saved styles of `rules_common.md` (ONE ART STYLE: the style the user names, else a random pick). Save the user's style for reuse only when the user explicitly says to save it, and then as a new entry of SAVED ART STYLES in `rules_common.md`.
 
 ### GUARDS STILL APPLY WITH A USER-GIVEN ART STYLE
 
-A prompt in the user's art style must still follow every guard and method rule below (RENDER FAILURE GUARDS, PROMPT WRITING METHOD, WHAT RICH AND PERFECT MEANS, SCENE PLANNING in `rules_common.md`, the AUDIT and the CHECK), so the final pictures come out without distortion, without error objects, without duplicate objects and without disfigured characters or limbs (clean anatomy, one clear action, each thing named once, hands and limbs kept simple and in view). Only the wording that would fight the user's style may be ignored for that package (the style sentence, the cue sentence, banned style words, pen-and-ink or storybook wording); the user's style is never replaced by it.
+A prompt in the user's art style must still follow every guard and method rule below (RENDER FAILURE GUARDS, PROMPT WRITING METHOD, WHAT RICH AND PERFECT MEANS, SCENE PLANNING in `rules_common.md`, the AUDIT and the CHECK), so the final pictures come out without distortion, without error objects, without duplicate objects and without disfigured characters or limbs (clean anatomy, one clear action, each thing named once, hands and limbs kept simple and in view). Only the wording that would fight the user's style may be ignored for that package (the style sentence, the cue sentence, banned style words, any other art-style-specific wording); the user's style is never replaced by it.
 
 ### HOW TO FOLLOW THESE RULES (binding for every package, the AUDIT)
 
@@ -147,7 +147,7 @@ The picture is a SQUARE 1:1 (the reel shows it on black with the captions under 
 
 1. every beat of the script has its picture and the pictures follow the story from scene to scene (SCENE PLANNING);
 2. each picture shows the real meaning of its line, not a literal reading (MEANING FIRST);
-3. image_defaults.style is the ONE ART STYLE sentence word for word and art_style is "storybook" (unless the user gave a one-time art style for this package, then it is that style);
+3. image_defaults.style is the sentence of the chosen saved art style word for word and art_style is that style's name (unless the user gave a one-time art style for this package, then it is that style);
 4. every returning character, place and object has the same description in the same words, and the figures and objects are counted by number at the start of characters;
 5. figure count, background size and text length fit the limits of this file, with figures, pose and main action in framing, characters and action;
 6. clean anatomy and well-built objects as in WHAT RICH AND PERFECT MEANS;
@@ -173,7 +173,7 @@ One text field and up to 4 images (input_image_0 .. input_image_3, each under 51
 
 - CAMERA WITH REFERENCES: reference sheets are front views and the model copies the pose of what it sees, so 'from behind' or 'in profile' came out front-facing. When sheets are attached, show every FIGURE in front view only: a walking figure walks toward the viewer, a sitting figure sits facing the viewer. Without references the side views allowed by the guards above are fine.
 - STEP 1, plan the sheets before the scenes: reference_sheets holds ONE subject per sheet: every recurring character, animal, key object and recurring place. Never a group, lineup or row sheet (not attached). Sheet fields are the same as a scene's (framing, characters, action, setting, mood, style from defaults) plus kind (character | animal | object | place), label (a noun phrase that the scene texts reuse word for word: 'the golden axe'), take (what to take from it) and optional aka (other names, comma separated).
-- CHARACTER SHEET: full body, front view, plain empty cream background with one soft ground shadow, in the storybook look, and the SAME neutral pose for every character: both arms hanging straight down, feet together, a calm mouth, nothing held (a sheet pose is copied into scenes).
+- CHARACTER SHEET: full body, front view, plain empty cream background with one soft ground shadow, in the package's art style, and the SAME neutral pose for every character: both arms hanging straight down, feet together, a calm mouth, nothing held (a sheet pose is copied into scenes).
 - OBJECT SHEET: one object, side view, upright, plain background.
 - PLACE SHEET: colors, plants, trees, water and light, with no figures and NO prop a figure or object can sit or stand on (no stump, rock, well, pot, logs) and no strong composition (a sheet with a stump and a rock had its layout copied into nearly every scene). Make two or three VIEWS of a main location and list the one that fits the shot. A prop the story needs is named in the scene text, not drawn on the sheet. Sheets no scene uses are not made.
 - STEP 2, refs per scene (identity blending grows with the reference count): (a) at most 2 figure sheets in one picture; (b) with 3 or more subject refs (figures plus objects) list NO place sheet: the setting sentence carries the place; (c) a close shot lists no place sheet; (d) 2 figures + the place is fine (3 refs), 1 figure + 1 object + the place is fine (3 refs); (e) 2 figures + 1 key object (3 refs, no place) is fine only when no figure holds a bright or saturated object; a picture that needs more is split into two shots. The renderer also attaches any character, animal or object sheet whose label or aka appears in the characters or action text (places are never auto-attached), and when more than 4 are wanted it keeps a listed place before the subjects. Do not list a sheet whose subject the text does not name.
@@ -196,16 +196,6 @@ One text field and up to 4 images (input_image_0 .. input_image_3, each under 51
 ## After a run
 
 The artifacts run-debug-sheets and run-debug-scenes hold every sheet and scene picture with a json each. Per scene the json lists refs_requested, refs_auto_added, refs_dropped (with the reason), refs_detail, ref_warnings (a sheet named in the text but not attached) and sent_text. Grade each scene right, partly or wrong, name the cause (references blended, reference copied, text ignored, human face, wrong count, pose) and tell the lessons to the user; write a lesson into these files only when the user asks.
-
-## OLD STICKMAN PICTOGRAM LOOK (v9): only when the user asks for the stickman look
-
-This was the Cloudflare look until 2026-12-09. The current standing look is the storybook look, so use this section ONLY when the user explicitly asks for the stickman pictogram look for a package; then it replaces the storybook look for that package (the guards still apply).
-
-- LOOK: every figure is a pictogram: a smooth blank white round head, two dot eyes, thin curved eyebrow lines, one small mouth line that carries the emotion, thin ink limbs. Identity goes on what the model keeps flat: head-cloth, turban or crown color and shape, kurta and dhoti colors, height, body roundness, one held prop. Never describe face details that make a figure human (spectacles, beard, mustache, nose, ears, hair, cheeks, wrinkles, thick eyebrows). A character sheet itself must be a pictogram: hands as small round mitts, feet as small round ovals, every garment a flat solid color and EVERY garment named in the look. Name the color of every body part too: hands and feet 'white'.
-- MOUTH WORDS: only 'a small curved smile line', 'a small round O', 'a flat line', 'a small downturned line'. Never laughing, grinning, shouting, open mouth, teeth, wide smile, joyful, delight or greed: they grew cheeks, teeth, hair and a child's proportions; show joy, greed and fear with posture (arms, lean, head tilt) and with what the hands hold.
-- SIZE: a figure drawn small ('kneeling small') or called 'shorter' turned human or child-sized. Keep every figure at least two thirds of the frame height, and in a two-shot give the height ratio once ('the spirit one head taller than Shyamu'); never write 'small' or 'shorter' for a figure.
-- CAMERA: show every figure in front view only (standing or sitting facing the viewer, a walking figure walking toward the viewer); action poses in three-quarter view came out as human children with hair, noses, cheeks and shoes.
-- HUMAN DRIFT: a figure must stay a pictogram in every picture: write 'a bare white round head under the head-cloth' (hair appeared under a turban when the text left it open), mitts and ovals for hands and feet, and the same four mouth words.
 
 ## OPEN POINTS (ask the user once, then write the answer here)
 
