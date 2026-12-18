@@ -1,0 +1,58 @@
+name: Gemini Check
+
+# Every 3 hours: looks at the pending Gemini PAID batch jobs saved on Google Drive (<DRIVE_FOLDER or FlowBatch>/gemini-pending).
+# Finished job -> slices the sheets into scene pictures on Drive -> starts Hindi Shorts (shorts.yml) with them, one package at a time.
+#   Standalone reel: Hindi Shorts uploads it as soon as it is rendered.
+#   Batch package (it has publish_at): it keeps its slot, or the next free slot after the last one (SHORTS_INTERVAL_HOURS, default 4).
+# A failed sheet gets ONE retry in a small batch. A job that fails, or is not finished after 49 hours, fails this run loudly (red).
+# Nothing is ever regenerated at full price. Secrets: GEMINI_PAID_API_KEY (only this key), RCLONE_CONF.
+# Optional repository variables: GEMINI_MAX_SHEETS (spending cap per run, default 40), GEMINI_READY_DELAY_MIN (20), SHORTS_INTERVAL_HOURS (4), DRIVE_FOLDER.
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: gemini-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow
+        run: pip install pillow
+
+      - name: Get rclone
+        run: |
+          curl -fsSL -o /tmp/rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip
+          unzip -q -o /tmp/rclone.zip -d /tmp/rclone
+          RC="$(find /tmp/rclone -type f -name rclone | head -1)"
+          mkdir -p "$HOME/bin"
+          cp "$RC" "$HOME/bin/rclone"
+          chmod +x "$HOME/bin/rclone"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Check the pending Gemini batch jobs
+        env:
+          GEMINI_PAID_API_KEY: ${{ secrets.GEMINI_PAID_API_KEY }}
+          GEMINI_MAX_SHEETS: ${{ vars.GEMINI_MAX_SHEETS }}
+          GEMINI_READY_DELAY_MIN: ${{ vars.GEMINI_READY_DELAY_MIN }}
+          SHORTS_INTERVAL_HOURS: ${{ vars.SHORTS_INTERVAL_HOURS }}
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REF: ${{ github.ref_name }}
+        run: python pipeline/gemini_grid.py check
