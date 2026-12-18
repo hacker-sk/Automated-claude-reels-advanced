@@ -1,8 +1,8 @@
 # Provider: Flow Cloud (image_mode "flow_cloud")
 
-Read `rules_common.md` and `rules_pictures.md` first, then `rules_flow_laptop.md` for the Flow writing rules (they are the same for both Flow setups: same Flow text, same molded fallback chain). Only the machine that runs Flow differs.
+Read `rules_common.md` first (every package; for pictures read PICTURES FOR EVERY PROVIDER and PICTURES FOR THE PAID PROVIDERS), then `rules_flow_laptop.md` for the Flow writing rules (they are the same for both Flow setups: same Flow text, same molded fallback chain). Only the machine that runs Flow differs.
 
-Flow here means the Google Flow APP, used in a browser. It is not the Gemini paid API (see `rules_gemini_paid.md`); never mix the two names.
+Flow here means the Google Flow APP, used in a browser. It is not the Gemini paid API (see `rules_gemini_paid.md`); never mix the two names. Flow is a paid, high-quality model: write plain descriptive prompts, with no weak-model guards and no grid (the sheet system exists only in the Gemini paid API mode).
 
 ## Who makes the pictures
 
