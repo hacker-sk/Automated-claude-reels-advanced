@@ -110,6 +110,24 @@ def sheet_ratio(s):
     return min(SUPPORTED, key=lambda r: abs(math.log(val(r) / want)))
 
 
+def shape_of(w, h):
+    """'portrait' (taller than wide), 'landscape' (wider than tall) or 'square' (within 2%) for a width:height."""
+    v = w / float(h)
+    return 'square' if abs(v - 1) < 0.02 else ('portrait' if v < 1 else 'landscape')
+
+
+def ratio_text(ratio):
+    """'portrait 2:3' for an API aspect ratio string like '2:3'."""
+    a, b = (int(x) for x in ratio.split(':'))
+    return '%s %s' % (shape_of(a, b), ratio)
+
+
+def layout_text(s, ratio):
+    """One plain sentence: which sheet shape is asked from the API and which panel shape it is cut into."""
+    return 'SHEET shape = %s (aspectRatio %s sent to the API), grid %dx%d, each PANEL = %s %d:%d' % (
+        shape_of(*[int(x) for x in ratio.split(':')]), ratio, s['rows'], s['cols'], shape_of(s['w'], s['h']), s['w'], s['h'])
+
+
 GUTTER = (255, 0, 255)   # flat magenta divider colour: never part of the art, so the slicer can find the cut lines exactly
 
 
@@ -254,10 +272,15 @@ def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None):
     rows, cols = s['rows'], s['cols']
     xs, how_x = _edges(im, 'x', cols)
     ys, how_y = _edges(im, 'y', rows)
-    say('Gemini paid API slicer%s: sheet %dx%d, columns cut by %s, rows cut by %s' % (
-        (' (sheet %d)' % sheet_no) if sheet_no else '', W, H, how_x, how_y))
+    asked = sheet_ratio(s)
+    got_shape, asked_shape = shape_of(W, H), shape_of(*[int(x) for x in asked.split(':')])
+    a, b = (int(x) for x in asked.split(':'))
+    match = abs(math.log((W / float(H)) / (a / float(b)))) < 0.03
+    say('Gemini paid API slicer%s: sheet came back %dx%d = %s sheet (asked %s, %s), columns cut by %s, rows cut by %s; panels cut to %s %d:%d' % (
+        (' (sheet %d)' % sheet_no) if sheet_no else '', W, H, got_shape, ratio_text(asked), 'shape matches' if match else
+        'WARNING: returned shape differs from the asked one', how_x, how_y, shape_of(s['w'], s['h']), s['w'], s['h']))
     if info is not None:
-        info.update(how_x=how_x, how_y=how_y, panel_px=[])
+        info.update(how_x=how_x, how_y=how_y, panel_px=[], sheet_shape=got_shape, asked_shape=asked_shape, asked_ratio=asked, shape_match=match)
     target = s['w'] / float(s['h'])
     panels = []
     for i in range(n):
@@ -402,7 +425,8 @@ def batch_results(op, keys):
 # ---------------------------------------------------------------- run report
 def run_info(texts, sheets, s, ratio):
     return dict(mode=s['mode'], model=s['model'], size=s['size'], rows=s['rows'], cols=s['cols'], panel_ratio='%d:%d' % (s['w'], s['h']),
-                sheet_ratio=ratio, upscale=s['upscale'], scenes=len(texts), sheets=len(sheets), run_id=os.environ.get('GITHUB_RUN_ID', ''),
+                sheet_ratio=ratio, sheet_shape=shape_of(*[int(x) for x in ratio.split(':')]), panel_shape=shape_of(s['w'], s['h']),
+                upscale=s['upscale'], scenes=len(texts), sheets=len(sheets), run_id=os.environ.get('GITHUB_RUN_ID', ''),
                 spending_cap_sheets=max_sheets())
 
 
@@ -517,8 +541,8 @@ def gen_sheet(sh, texts, s, ratio, attempt=1, rdir=None):
                 f.write(prompt)
         except Exception:
             pass
-    say('Gemini paid API: sheet %d try %d: sending API request generateContent (scenes %s, %s characters, ratio %s, size %s, model %s)' % (
-        n, attempt, scenes, format(len(prompt), ','), ratio, s['size'], s['model']))
+    say('Gemini paid API: sheet %d try %d: sending API request generateContent (scenes %s, %s characters, %s, panels %s %d:%d, size %s, model %s)' % (
+        n, attempt, scenes, format(len(prompt), ','), 'sheet shape ' + ratio_text(ratio), shape_of(s['w'], s['h']), s['w'], s['h'], s['size'], s['model']))
     t0 = time.time()
     err = None
     panels = None
@@ -660,6 +684,8 @@ def cmd_run(args):
     ratio = sheet_ratio(s)
     say('Gemini paid API: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, upscale to %s px, mode %s, model %s' %
         (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['upscale'] or 'off', s['mode'], s['model']))
+    say('Gemini paid API: sheet layout: ' + layout_text(s, ratio) + ('; the sheet shape is the closest ratio the API supports to %dx%d panels of %d:%d' % (
+        s['rows'], s['cols'], s['w'], s['h'])))
     say('Gemini paid API: key GEMINI_PAID_API_KEY is %s in this step (value never printed). It is used for these picture requests only; '
         'the voiceover and everything else use the free-tier GEMINI_API_KEY keys in other steps.' % ('present' if os.environ.get('GEMINI_PAID_API_KEY', '').strip() else 'MISSING'))
     say_preflight(texts, sheets, s)
