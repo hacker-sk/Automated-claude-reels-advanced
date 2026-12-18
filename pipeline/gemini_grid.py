@@ -8,6 +8,8 @@ Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
   "gemini_size":  "1K" (default) | "2K" | "4K"
   "gemini_mode":  "batch" (default: 50% price, up to 24 h) | "now" (same run)
   "gemini_model": default gemini-nano-banana-2.1
+  "gemini_upscale": true (default, panels narrower than 1080 px are upscaled to 1080 wide by Real-ESRGAN compact on the CPU, pipeline/upscale.py)
+                    | false | a width in pixels such as 1440
 
 Commands: detect <package.json> | peek <package.json> | run --package F --prompts F [--out DIR] [--prep DIR] [--origin standalone|batch]
           [--name NAME] | fetch <record> <dir> | check | flowmode (stdin -> stdout)
@@ -81,7 +83,14 @@ def settings(pkg):
     if mode not in ('batch', 'now'):
         die('gemini_mode must be batch or now')
     model = str(pkg.get('gemini_model') or os.environ.get('GEMINI_MODEL') or MODEL)
-    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model)
+    up = pkg.get('gemini_upscale', True)
+    if up in (False, None, 0) or str(up).strip().lower() in ('off', 'false', 'no', '0', 'none'):
+        up = 0
+    elif str(up).strip().isdigit() and int(up) >= 256:
+        up = int(up)
+    else:
+        up = 1080
+    return dict(rows=rows, cols=cols, w=w, h=h, size=size, mode=mode, model=model, upscale=up)
 
 
 def sheet_ratio(s):
@@ -189,6 +198,19 @@ def slice_sheet(data, s, n):
             raise Fail('panel %d is blank' % (i + 1))
         panels.append(p)
     return panels
+
+
+def finish(p, s):
+    """Upscales a sliced panel to s['upscale'] pixels wide (0 = off; records made before this key existed are left as they were).
+    Never raises and never costs a retry: pipeline/upscale.py falls back to a Lanczos resize with a warning."""
+    w = int(s.get('upscale') or 0)
+    if w and p.size[0] < w:
+        try:
+            import upscale
+            return upscale.upscale_to_width(p, w)
+        except Exception as e:
+            say('::warning::GEMINI PAID: upscaler not available (%s), the panel is kept at its size' % str(e)[:150])
+    return p
 
 
 def load_prompts(pkg, path):
@@ -379,7 +401,7 @@ def run_now(texts, sheets, s, ratio, outdir):
                 bad.append((sh, err))
                 continue
             for j, p in zip(sh['scenes'], panels):
-                p.save(os.path.join(outdir, 'images', 'scene_%02d.png' % (j + 1)))
+                finish(p, s).save(os.path.join(outdir, 'images', 'scene_%02d.png' % (j + 1)))
         if not bad:
             say('Gemini paid: all %d sheets done' % len(sheets))
             return
@@ -432,8 +454,8 @@ def cmd_run(args):
     per = s['rows'] * s['cols']
     sheets = [{'i': i, 'scenes': list(range(k, min(k + per, len(texts)))), 'ok': False, 'tries': 1} for i, k in enumerate(range(0, len(texts), per))]
     ratio = sheet_ratio(s)
-    say('Gemini paid: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, mode %s, model %s' %
-        (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['mode'], s['model']))
+    say('Gemini paid: %d scenes -> %d sheets of %dx%d, sheet ratio %s, panel %d:%d, size %s, mode %s, model %s, upscale %s' %
+        (len(texts), len(sheets), s['rows'], s['cols'], ratio, s['w'], s['h'], s['size'], s['mode'], s['model'], s['upscale'] or 'off'))
     if s['mode'] == 'now':
         run_now(texts, sheets, s, ratio, opt.get('--out', 'gemini_out'))
     else:
@@ -494,7 +516,7 @@ def check_one(rid):
         d = os.path.join(tmp, 'images')
         os.makedirs(d, exist_ok=True)
         for j, p in zip(sh['scenes'], panels):
-            p.save(os.path.join(d, 'scene_%02d.png' % (j + 1)))
+            finish(p, s).save(os.path.join(d, 'scene_%02d.png' % (j + 1)))
         rc(['copy', d, '%s/%s/images' % (root(), rid)])
         sh['ok'] = True
     if bad:
