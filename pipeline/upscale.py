@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Image upscaler for the paid Gemini grid pictures (used by pipeline/gemini_grid.py right after a sheet is sliced).
+"""Image upscaler for the Gemini paid API pictures (used by pipeline/gemini_grid.py right after a sheet is sliced).
 
 Model: Real-ESRGAN "realesr-animevideov3" (open source, BSD-3, 2.5 MB, x4, made for line art and flat colour; it runs on the CPU of a
 GitHub runner). The network is written out here (about 25 lines of PyTorch) so no basicsr / realesrgan package is needed; the weights
 come from the official Real-ESRGAN release on GitHub and are cached in ~/.cache/stickman-upscale.
 
-  upscale(img, target)   PIL image in -> PIL image out, whose long edge is `target` pixels (the picture is made x4 by the model, then
+  upscale(img, target, tag='')  PIL image in -> PIL image out, whose long edge is `target` pixels (the picture is made x4 by the model, then
                          scaled to the target with Lanczos; a picture that is already as large is left alone).
   target_of(setting)     "1K" -> 1024, "2K" -> 2048, a number -> that number, "off" -> 0
+  events()               one dict per picture (tag, method, sizes, seconds, error) for the run report
+  info()                 how the model was loaded (weights cached or downloaded, torch version, CPU threads, tile size)
 
 Any problem (no torch, no download, out of memory) is reported loudly and the picture is scaled with plain Lanczos instead, so a reel
-is never lost because of the upscaler. The log line says which of the two happened.
+is never lost because of the upscaler. Every picture gets its own log line that says which of the two happened, and why.
 """
 import os
 import sys
@@ -20,19 +22,30 @@ import urllib.request
 
 WEIGHTS_URL = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth'
 WEIGHTS = os.path.join(os.path.expanduser('~'), '.cache', 'stickman-upscale', 'realesr-animevideov3.pth')
+TILE, PAD, SCALE = 256, 16, 4
 _NET = {}
 _WARNED = set()
 _LOCK = threading.Lock()   # one picture at a time: the model uses all CPU threads, and sheets may be sliced in parallel
+_EVENTS = []
+_INFO = {}
 
 
 def say(*a):
-    print('[upscale]', *a, flush=True)
+    print('[upscale] ' + ' '.join(str(x) for x in a) + '\n', end='', flush=True)
 
 
 def warn(key, msg):
     if key not in _WARNED:
         _WARNED.add(key)
-        print('::warning::UPSCALE: ' + msg, flush=True)
+        print('::warning::UPSCALE: ' + msg + '\n', end='', flush=True)
+
+
+def events():
+    return list(_EVENTS)
+
+
+def info():
+    return dict(_INFO)
 
 
 def target_of(setting):
@@ -80,8 +93,10 @@ def _build(torch):
 def _load():
     if 'net' in _NET:
         return _NET['torch'], _NET['net']
+    t0 = time.time()
     import torch
-    if not (os.path.isfile(WEIGHTS) and os.path.getsize(WEIGHTS) > 1_000_000):
+    cached = os.path.isfile(WEIGHTS) and os.path.getsize(WEIGHTS) > 1_000_000
+    if not cached:
         os.makedirs(os.path.dirname(WEIGHTS), exist_ok=True)
         tmp = WEIGHTS + '.part'
         urllib.request.urlretrieve(WEIGHTS_URL, tmp)
@@ -92,8 +107,15 @@ def _load():
     state = torch.load(WEIGHTS, map_location='cpu', weights_only=True)
     net.load_state_dict(state.get('params', state), strict=True)
     net.eval()
-    torch.set_num_threads(max(1, os.cpu_count() or 1))
+    threads = max(1, os.cpu_count() or 1)
+    torch.set_num_threads(threads)
     _NET.update(torch=torch, net=net)
+    _INFO.update(model='realesr-animevideov3 (Real-ESRGAN, x4, open source, runs on the runner CPU, no API and no cost)',
+                 weights='found in the runner cache' if cached else 'downloaded now from the Real-ESRGAN release on GitHub',
+                 weights_kb=round(os.path.getsize(WEIGHTS) / 1024), torch=getattr(torch, '__version__', '?'), cpu_threads=threads,
+                 tile=TILE, overlap=PAD, load_seconds=round(time.time() - t0, 1))
+    say('model ready: %s; weights %s (%d KB); torch %s; %d CPU threads; tiles of %d px with %d px overlap; loaded in %.1f s' %
+        (_INFO['model'], _INFO['weights'], _INFO['weights_kb'], _INFO['torch'], threads, TILE, PAD, _INFO['load_seconds']))
     return torch, net
 
 
@@ -106,7 +128,7 @@ def _run(img):
     with torch.no_grad():
         # tiles of 256 px with a 16 px overlap keep the memory flat on a small runner
         _, _, h, w = t.shape
-        tile, pad, s = 256, 16, 4
+        tile, pad, s = TILE, PAD, SCALE
         out = torch.zeros(1, 3, h * s, w * s)
         for y in range(0, h, tile):
             for x in range(0, w, tile):
@@ -120,14 +142,22 @@ def _run(img):
     return Image.fromarray(arr, 'RGB')
 
 
-def upscale(img, target):
-    """Returns img with its long edge = target (0 = leave alone). Never raises."""
+def upscale(img, target, tag=''):
+    """Returns img with its long edge = target (0 = leave alone). Never raises. `tag` names the picture in the log and the report."""
     from PIL import Image
     img = img.convert('RGB')
+    label = ('%s: ' % tag) if tag else ''
+    ev = {'tag': tag, 'in': [img.width, img.height], 'target': target}
     if not target:
+        ev.update(method='off', out=[img.width, img.height], seconds=0.0, error='')
+        _EVENTS.append(ev)
+        say('%supscaling is off, picture kept at %dx%d' % (label, img.width, img.height))
         return img
     long_edge = max(img.size)
     if long_edge >= target:
+        ev.update(method='not needed', out=[img.width, img.height], seconds=0.0, error='')
+        _EVENTS.append(ev)
+        say('%s%dx%d is already as large as the target %d px, left alone' % (label, img.width, img.height, target))
         return img
     scale = target / float(long_edge)
     size = (round(img.width * scale), round(img.height * scale))
@@ -137,11 +167,21 @@ def upscale(img, target):
             big = _run(img)
         if max(big.size) != target:
             big = big.resize(size, Image.LANCZOS)
-        say('%dx%d -> %dx%d with Real-ESRGAN (%.1f s)' % (img.width, img.height, big.width, big.height, time.time() - t0))
+        sec = time.time() - t0
+        ev.update(method='Real-ESRGAN', out=[big.width, big.height], seconds=round(sec, 1), error='')
+        _EVENTS.append(ev)
+        say('%s%dx%d -> %dx%d with Real-ESRGAN x4 then Lanczos to the target (%.1f s)' % (label, img.width, img.height, big.width, big.height, sec))
         return big
     except Exception as e:  # noqa
-        warn('fail', 'the Real-ESRGAN upscaler could not run (%s: %s); pictures are enlarged with plain Lanczos instead (softer)' % (type(e).__name__, str(e)[:160]))
-        return img.resize(size, Image.LANCZOS)
+        sec = time.time() - t0
+        err = '%s: %s' % (type(e).__name__, str(e)[:200])
+        out = img.resize(size, Image.LANCZOS)
+        ev.update(method='Lanczos (Real-ESRGAN FAILED)', out=[out.width, out.height], seconds=round(sec, 1), error=err)
+        _EVENTS.append(ev)
+        say('%sERROR, Real-ESRGAN did not run (%s). %dx%d -> %dx%d with plain Lanczos instead (softer picture, video still made)' %
+            (label, err, img.width, img.height, out.width, out.height))
+        warn('fail', 'the Real-ESRGAN upscaler could not run (%s); pictures are enlarged with plain Lanczos instead (softer)' % err)
+        return out
 
 
 if __name__ == '__main__':
