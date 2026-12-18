@@ -3,26 +3,32 @@
 Installed by run_hindi.py, after music_picker.install(), the same way voice_patch is installed. Every switch is read from the payload
 (the job file, which a chat package fills; see pipeline/package.py):
 
-  background   plain BLACK portrait screen by default: black above and below the square picture, the hook above the square.
+  background   plain BLACK portrait screen by default: black above and below the picture, the hook above the picture.
                Only when the payload says "random_bg": true (or "background": "random") is one of the artwork backgrounds picked at random.
-  captions     a little smaller than the old 88 px, placed just BELOW the square picture (CAPTION_GAP px under its bottom edge),
+  picture      the shape of the picture window comes from the package: "frame_ratio", else "gemini_ratio" (the shape of ONE final picture).
+               Missing or 1:1 = the old 1080 x 1080 square (top edge at BLACK_SQUARE_TOP). A taller shape such as 4:5 = a 1080 x 1350 window
+               CENTRED on the 1080 x 1920 screen (top and bottom bands are equal), with the hook in the top band and the captions in the bottom
+               band. Taller than 4:5 is cut to 4:5 (MAX_PICTURE_H), so the hook and the captions always keep a band.
+  captions     a little smaller than the old 88 px, placed just BELOW the picture (CAPTION_GAP px under its bottom edge),
                for both the black screen and the random backgrounds.
-  hook         bigger, sits just ABOVE the square (HOOK_GAP px over its top edge); its key words are drawn in a random highlight colour
+  hook         bigger, sits just ABOVE the picture (HOOK_GAP px over its top edge); its key words are drawn in a random highlight colour
                (the words named in the package hook "focus", else the longest one or two words).
   music        no background music by default. Only when the payload says "bgm": true is a song picked (by mood, music_picker.py).
 """
 import json
 import os
 import random
+import re
 
 from PIL import Image, ImageDraw
 
-BLACK_SQUARE_TOP = 340        # px from the top of the 1080 x 1920 frame to the top of the square picture (hook goes above it)
-CAPTION_GAP = 85              # px from the bottom edge of the square to the middle of the (first) caption line
+BLACK_SQUARE_TOP = 340        # px from the top of the 1080 x 1920 frame to the top of a SQUARE picture (hook goes above it)
+MAX_PICTURE_H = 1.25          # tallest picture window, as a multiple of the screen width: 1.25 = 4:5 (1080 x 1350)
+CAPTION_GAP = 85              # px from the bottom edge of the picture to the middle of the (first) caption line
 CAPTION_SIZES = (62, 58, 54, 50, 46)     # was 88 down to 56, then 50 down to 34
 CAPTION_STROKE = 6
 HOOK_MAX_SIZE = 92            # was 78
-HOOK_GAP = 36                 # px between the bottom of the hook text and the top edge of the square
+HOOK_GAP = 36                 # px between the bottom of the hook text and the top edge of the picture
 HOOK_STROKE = 6
 _TRUE = ('1', 'true', 'yes', 'y', 'on')
 
@@ -48,9 +54,35 @@ def wants_bgm():
     return isinstance(payload, dict) and (_flag(payload.get('bgm')) or _flag(payload.get('music')))
 
 
-def black_layout(w, h):
-    top = min(BLACK_SQUARE_TOP, max(0, h - w - 200))
-    return {'bg': Image.new('RGB', (w, h), (0, 0, 0)), 'box': (0, top, w, top + w), 'pw': w, 'ph': w, 'hook_h': top}
+def window_ratio(payload):
+    """(width, height) of the picture shape named in the package ("frame_ratio", else "gemini_ratio"), or None when there is none."""
+    if not isinstance(payload, dict):
+        return None
+    m = re.match(r'^\s*(\d+)\s*:\s*(\d+)\s*$', str(payload.get('frame_ratio') or payload.get('gemini_ratio') or ''))
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    return (a, b) if a > 0 and b > 0 else None
+
+
+def window_height(w, ratio):
+    """Height of the picture window of width w. No ratio, square or wider = the old square (height w). Taller = w * h / w, at most 4:5."""
+    if not ratio or ratio[1] <= ratio[0]:
+        return w
+    return min(int(round(w * ratio[1] / float(ratio[0]))), int(round(w * MAX_PICTURE_H)))
+
+
+def window_top(w, h, ph):
+    """Top edge of the picture window: the old fixed top for a square, the exact vertical centre of the screen for a taller picture."""
+    if ph == w:
+        return min(BLACK_SQUARE_TOP, max(0, h - w - 200))
+    return max(0, (h - ph) // 2)
+
+
+def black_layout(w, h, ratio=None):
+    ph = window_height(w, ratio)
+    top = window_top(w, h, ph)
+    return {'bg': Image.new('RGB', (w, h), (0, 0, 0)), 'box': (0, top, w, top + ph), 'pw': w, 'ph': ph, 'hook_h': top}
 
 
 def key_indices(hov, tokens, focus):
@@ -117,7 +149,7 @@ def install_hook(hov):
         layer = Image.new('RGBA', (W, top_h), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         block = lh * len(spans)
-        bottom = max(block + 4, top_h - HOOK_GAP)          # the text block ends HOOK_GAP px above the square
+        bottom = max(block + 4, top_h - HOOK_GAP)          # the text block ends HOOK_GAP px above the picture
         y_first = bottom - block + lh / 2.0
         for li, (a, b) in enumerate(spans):
             tw = sum(wid[a:b]) + space * (b - a - 1)
@@ -133,10 +165,50 @@ def install_hook(hov):
     hov.HookOverlay._build = hook_build
 
 
+def install_picture_fit(hov):
+    """render_hindi.make_images cuts every picture to a square canvas (hov.fit_square). For a taller picture window the canvas gets the shape
+    of the window instead (same width, taller), so a 4:5 Gemini panel fills the 1080 x 1350 window without losing its sides. The motion
+    code (hov.view_frame) already cuts a window of the right shape out of any canvas."""
+    orig_fit = hov.fit_square
+
+    def fit_window(img, size=None):
+        pw, ph = hov.CFG.get('PW'), hov.CFG.get('PH')
+        if not pw or not ph or pw == ph:
+            return orig_fit(img, size)
+        cw = size or hov.CANVAS
+        ch = int(round(cw * ph / float(pw)))
+        img = img.convert('RGB')
+        target = pw / float(ph)
+        iw, ih = img.size
+        if iw / float(ih) > target:                      # wider than the window: trim the sides evenly
+            nw = int(round(ih * target))
+            left = (iw - nw) // 2
+            img = img.crop((left, 0, left + nw, ih))
+        else:                                            # taller than the window: trim a little more at the bottom (subjects sit higher)
+            nh = int(round(iw / target))
+            top = int((ih - nh) * 0.4)
+            img = img.crop((0, top, iw, top + nh))
+        return img.resize((cw, ch), Image.LANCZOS)
+
+    hov.fit_square = fit_window
+
+
+def reshape_layout(hov, lay, w, h, ratio, payload):
+    """Artwork backgrounds are built with a square window. For a taller picture the window is made taller and centred, and the hook and the
+    caption line are moved to match."""
+    ph = window_height(w, ratio)
+    top = window_top(w, h, ph)
+    lay['box'] = (0, top, w, top + ph)
+    lay['pw'], lay['ph'], lay['hook_h'] = w, ph, top
+    hov.CFG.update(PW=w, PH=ph, HOOK_H=top, CAP_LAST_Y=top + ph + CAPTION_GAP)
+    line, focus = hov.hook_text(payload)
+    hov.STATE['hook'] = hov.HookOverlay(line, focus)
+
+
 def install(rh):
     hov = rh.hov
     hov.CAPTION_SIZES = CAPTION_SIZES
-    hov.CAPTION_FROM_BOTTOM = -CAPTION_GAP          # the caption sits CAPTION_GAP px below the square (the original code centred it on the edge)
+    hov.CAPTION_FROM_BOTTOM = -CAPTION_GAP          # the caption sits CAPTION_GAP px below the picture (the original code centred it on the edge)
 
     orig_init = hov.CaptionTrack.__init__
 
@@ -151,15 +223,31 @@ def install(rh):
     except Exception as e:  # noqa
         rh.log('hook patch not installed, the old hook is used: ' + str(e)[:150])
 
+    try:
+        install_picture_fit(hov)
+    except Exception as e:  # noqa
+        rh.log('picture fit patch not installed, pictures are cut square: ' + str(e)[:150])
+
     orig_setup = hov.setup
 
     def setup(payload, w, h, here, font_fn, log_fn):
+        ratio = window_ratio(payload)
         if wants_random_bg(payload):
             if log_fn:
                 log_fn('background: random artwork (the payload asked for random_bg)')
-            return orig_setup(payload, w, h, here, font_fn, log_fn)
+            lay = orig_setup(payload, w, h, here, font_fn, log_fn)
+            if lay and window_height(w, ratio) != w:
+                try:
+                    reshape_layout(hov, lay, w, h, ratio, payload)
+                    if log_fn:
+                        log_fn('picture window: %dx%d centred at y %d-%d (package ratio %d:%d)' % (
+                            lay['pw'], lay['ph'], lay['box'][1], lay['box'][3], ratio[0], ratio[1]))
+                except Exception as e:  # noqa
+                    if log_fn:
+                        log_fn('picture window reshape failed, keeping the square window: ' + str(e)[:150])
+            return lay
         try:
-            lay = black_layout(w, h)
+            lay = black_layout(w, h, ratio)
             hov.CFG.update(W=w, H=h, HERE=here, font=font_fn, log=log_fn)
             hov.STATE['layout'] = lay
             hov.STATE['hook'] = None
@@ -170,7 +258,9 @@ def install(rh):
             line, focus = hov.hook_text(payload)
             hov.STATE['hook'] = hov.HookOverlay(line, focus)
             if log_fn:
-                log_fn('background: plain black, square picture at y %d-%d, captions below it' % (lay['box'][1], lay['box'][3]))
+                log_fn('background: plain black, picture %dx%d at y %d-%d (%s), hook above, captions below it' % (
+                    lay['pw'], lay['ph'], lay['box'][1], lay['box'][3],
+                    ('package ratio %d:%d, centred' % ratio) if lay['ph'] != lay['pw'] else 'square'))
             return lay
         except Exception as e:  # noqa
             if log_fn:
