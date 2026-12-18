@@ -181,6 +181,16 @@ The picture is a SQUARE 1:1 (the reel shows it on black with the captions under 
 18. when the user gave a one-time art style, every prompt is in that style, the stored art style was not used or changed for it, and every guard above was still applied;
 19. the provider's own checks in this file were done too.
 
+## QWEN ONLY: FACE, BODY AND SKIN LOOK
+
+Qwen alters and drifts the look of a figure far more than other models, so these rules are kept in THIS file only (they are not used for Cloudflare, the free providers or the paid providers).
+
+- LOOK TO REACH: a warm hand-drawn storybook cartoon with natural adult proportions: wide dark eyes with a clear highlight, thick arched eyebrows, a straight nose with a defined bridge, smooth unlined skin on a young figure, a gentle mouth, hair drawn with a few loose strands near the temple, clean dark ink outlines, smooth cel shading, and a sharp figure in front of a blurred background. Never write almond-shaped eyes or any other wording that makes a face read East Asian. Write these as the real features of each main figure inside characters (once, in the same words every time the figure returns), never inside the style sentence. A close-up fills the frame with the face and shoulders from the top edge to the chest.
+- INDIAN LOOKS: every person is drawn with Indian face features and hair, with a mustache on a man where it suits him (written with the guard 24 sentence).
+- SKIN TONE (the user's standing choice for Qwen): write the skin of every human figure as bright, fair skin with a warm peach tone (for example 'smooth unlined fair skin with a warm peach tone'), in the same words every time the figure returns; never write brown, chocolate, dark, tan or dusky skin words for a person, and keep warm brown only for objects, wood and clothes, unless the story itself names another skin tone.
+- GUARD LINKS: guard 5 (look fixed in words) includes this skin tone; guard 8 (look drift) means a scene with a person gets the face features above in every picture where the face is visible; the CHECK item about Indian people also covers the face features and hair above.
+- USER-GIVEN ART STYLE: under a one-time user style the face and eye features, the skin tone and the storybook wording of this section are ignored for that package (the guards still apply).
+
 ## HOW THE QWEN MODES TIE INTO THE PICTURE RULES ABOVE
 
 - Words in the rules above that say "weak model" mean Qwen here: size and camera-angle words are often ignored (guard 7), so state the shot as what fills the frame.
