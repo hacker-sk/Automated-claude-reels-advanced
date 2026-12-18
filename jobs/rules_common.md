@@ -53,7 +53,7 @@ Devanagari only, no Latin letters (English words are written in Devanagari). The
 
 ## SCENE PLANNING
 
-There is no fixed number of scenes and no fixed seconds or words per picture, and the aim is high retention, so lean toward MORE pictures rather than fewer.
+There is no fixed number of seconds or words per picture, and the aim is high retention, so lean toward MORE pictures rather than fewer. The number of scenes is free, with one exception: for image_mode "gemini_paid" on the standard 9-picture sheet the total must be a multiple of 9 (step 7).
 
 1. First read the whole script and mark every point where the picture can change: the hook, every new twist, reveal, new character, new place, new key word or turn in meaning, every change of stakes or feeling, and the last line.
 2. Then also mark every pointed word or very short phrase that carries weight on its own (an opening phrase, a single item of a list, a contrast word, a number, a punch word, a quick set-up phrase), and every separate idea inside a long sentence.
@@ -61,6 +61,7 @@ There is no fixed number of scenes and no fixed seconds or words per picture, an
 4. Only a stretch where nothing changes in meaning, place or feeling shares one picture, and never leave more than about 4 seconds of narration on one picture when it holds a word or phrase that deserves its own. Never split a line into pictures that show the same thing: every picture must show something new the viewer has not just seen.
 5. Cut the narration into scenes at these changes, at word, phrase, clause or sentence ends, keeping the script's own words, and keep every scene at least about 0.8 seconds long (about 2 spoken words), because the renderer holds a picture no shorter than that.
 6. Before writing any prompt, plan in chat: the beats and key words, the number of scenes, what each picture shows, and what returns (characters, places, objects) so the whole reel is consistent.
+7. SCENE COUNT FOR THE GEMINI PAID GRID (image_mode "gemini_paid" with the standard 3x3 sheet of 9 pictures): the total number of scenes of the package MUST be a multiple of 9 (9, 18, 27, 36, 45 and so on), so that no panel of the last sheet is a grey spare panel that is still billed. After marking the beats (steps 1 to 4), take the multiple of 9 nearest to the number of beats, leaning up rather than down for retention, and then merge or split beats to land exactly on it, keeping every scene at least about 0.8 seconds. When the user supplies the script, the words stay word for word and only the cut points move. Use a count that is not a multiple of 9 ONLY when the user explicitly asks for a specific scene count in the current chat (then say in the reply how many grey spare panels the last sheet has and that they are billed), or when the package's gemini_grid is not 9 (then the count is a multiple of the panels per sheet of that grid). This holds for every package of a batch too, and the plan in chat (step 6) states the final count.
 
 ## PICTURES: MEANING FIRST, PROGRESSION, CONSISTENCY
 
@@ -113,7 +114,7 @@ How to write a paid prompt:
 3. CONSISTENCY still matters, because these models have no memory between pictures: paste each returning character's, place's and object's look in the same words in every picture where it returns (age, build, face, hair, clothes and colors), including pictures that land in different sheets or batches.
 4. Length is a guideline, not a puzzle: about 500 to 1400 characters per scene; never pad and never trim a returning look to fit.
 5. The sheets, panels and grid system exist ONLY for image_mode "gemini_paid" (see `rules_gemini_paid.md`); Flow Laptop and Flow Cloud make one picture per prompt and have no grid.
-6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no real people, brands, nudity or gore; and the provider file's own checks are done.
+6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no real people, brands, nudity or gore; and the provider file's own checks are done. For "gemini_paid" on the 9-picture sheet also count the scenes: the total is a multiple of 9 unless the user explicitly asked for another count (SCENE PLANNING step 7).
 
 ## SCRIPT QUEUE (Speak app)
 
