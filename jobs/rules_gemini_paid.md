@@ -14,12 +14,14 @@ This is a paid, high-quality model: write plain descriptive prompts of what each
 ## Package keys
 
 - "image_mode": "gemini_paid" (also written: gemini, geminipaid, gemini_grid, paid_gemini)
-- "gemini_grid": 1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns). Default 4 = a 2x2 sheet of 4 pictures. Rows and columns must be 1 to 4.
-- "gemini_ratio": width:height of ONE final picture, for example "1:1", "2:3", "3:5", "4:5". Default "1:1".
-- "gemini_size": "1K" (default) | "2K" | "4K": the size of the whole SHEET asked from Gemini. Keep 1K: the upscaler restores the detail.
-- "gemini_upscale": "2K" (default) | "1K" | "4K" | a number | "off": the long edge of every final picture. Each sliced panel is enlarged with the open-source Real-ESRGAN (CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
-- "gemini_mode": "batch" (the code default: 50% price, up to 24 h) | "now" (same run). Write the one the user asks for; when the user says nothing, say in the reply which one the code default gives.
-- "gemini_model": default gemini-nano-banana-2.1.
+- "gemini_mode": "batch" (50% price, up to 24 h) | "now" (same run). The user chooses it in the first command; when the first command does not say, ask which one before writing anything (PROVIDER CHOICE in `rules_common.md`). Never assume either, and never leave the key out: the code falls back to batch when it is missing.
+- "gemini_grid": 1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns). The code value when the key is missing is 4 = a 2x2 sheet of 4 pictures. Rows and columns must be 1 to 4.
+- "gemini_ratio": width:height of ONE final picture, for example "1:1", "2:3", "3:5", "4:5". The code value when the key is missing is "1:1".
+- "gemini_size": "1K" | "2K" | "4K": the size of the whole SHEET asked from Gemini. Keep 1K: the upscaler restores the detail.
+- "gemini_upscale": "2K" (code value) | "1K" | "4K" | a number | "off": the long edge of every final picture. Each sliced panel is enlarged with the open-source Real-ESRGAN (CPU). A problem there is a loud warning and plain Lanczos, never a lost reel.
+- "gemini_model": gemini-nano-banana-2.1 unless the user names another.
+
+Write gemini_grid, gemini_ratio and gemini_size as the user asks; when the user names none of them, write 4, "1:1" and "1K" and say so in the reply.
 
 Do NOT write reference_sheets, refs, ref_note, cf, cf_looks or a negative: they are not used here.
 
@@ -53,7 +55,7 @@ In batch mode the same debug files are saved on Drive under `<record>/report` an
 
 ## Checks before pushing (on top of the paid checks in `rules_common.md`)
 
-1. image_mode is "gemini_paid" and gemini_mode, gemini_grid, gemini_ratio and gemini_size are written as the user asked.
+1. image_mode is "gemini_paid" and gemini_mode, gemini_grid, gemini_ratio and gemini_size are written as the user asked (gemini_mode always from the user's own answer).
 2. Every returning figure's look is pasted in the same words in every scene, including scenes that fall in different sheets.
 3. No scene needs a subject to cross the edge of its panel.
 4. No key from another provider (cf_looks, reference_sheets, flow_cloud, negative) is in the package.

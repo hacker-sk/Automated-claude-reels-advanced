@@ -4,9 +4,20 @@ This file holds the rules that apply to every package, whatever makes the pictur
 
 Never write into these files anything about one story, one run or one scene, and never a one-off request from chat (a custom length, scene count, style, mode, song or prompt) or a lesson with story names or scene numbers: those apply to that package only. Change a rule file only when the user asks to change the rules, and then write the rule in general words; the history is in git. Where the docstring at the top of `pipeline/package.py` or any other doc differs, these files win; the renderer logic is documented at the top of `pipeline/image_fields.py`, `pipeline/image_mode.py`, `pipeline/qwen_modal.py` and `pipeline/gemini_grid.py`. There are no progress or notes files in this repo, so do not look for or write any.
 
+## PROVIDER CHOICE (ask first, there is NO default provider)
+
+No image provider is the default, and no provider setting is a default. The user decides both, in the very first command of the task (for example 'make the pending reel with the Gemini paid API, now mode').
+
+1. BEFORE reading a provider file or writing anything, look in the user's first command for the image provider: qwen, cloudflare (with the free providers), gemini_paid, flow (Flow Laptop) or flow_cloud (Flow Cloud). If it names one, use it and do not ask.
+2. If it names none, ask ONE short question first, asking which provider to use (list the five), and wait for the answer. Do no other work for the package before the answer: no reading of the provider file, no scene plan, no commit.
+3. The same question also asks for the one setting each provider needs when the first command did not give it: for qwen the mode (toon, quality, balanced or fast); for gemini_paid the gemini_mode (now or batch); for flow_cloud or the long landscape package whether the images are made in the cloud or on the laptop. A mode or setting that is already stored in a file (for example `mode` in `pipeline/qwen_settings.json`) is only what the last switch left there: it is never an answer.
+4. Never pick a provider or a setting yourself, never copy the image_mode of the package that is in `jobs/package.json` now or of an earlier reel, and never use what the code would fall back to when a key is missing. Every package always carries the image_mode the user chose.
+5. The answer holds for the whole task (also for every package of a batch). A new task asks again, unless its first command names the provider.
+6. Say in the reply which image_mode and settings the package has, that they came from the user, and which rule files you followed.
+
 ## READ FIRST
 
-`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. Before writing a package, read this file and the ONE provider file of the package's image_mode once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
+`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. First settle the image provider (PROVIDER CHOICE above). Before writing a package, read this file and the ONE provider file of the package's image_mode once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
 
 ## PACKAGE FIELDS
 
@@ -112,11 +123,12 @@ The intake (`reel_intake/run_intake.py`) saves every scraped script as `reels/qu
 
 Write "image_mode" in every package. The value picks who makes the pictures FIRST, and every picture that maker did not make (failed, blocked, missing) falls down a fallback chain, so a video never loses a picture.
 
-- DEFAULT: "qwen". Write "qwen" unless the user names another mode, and say in the reply which mode the package has.
-- "gemini_paid": only when the user asks for the Gemini paid API pictures.
-- "cloudflare": only when the user asks for Cloudflare or for the free providers (Cloudflare, pollinations and hfspace are one group with one rule file).
-- "flow" (Google Flow on the home laptop, called Flow Laptop) or "flow_cloud" (Google Flow in a browser on a GitHub VM, called Flow Cloud): ONLY when the user explicitly asks for Google Flow pictures, and then ask or say which of the two.
-- The mode is only this package key: no repository variable changes the mode or the provider order any more (FLOW_IMAGES, FLOW_RUNNER and SHORTS_IMAGE_ORDER were removed), and a missing or unknown value means qwen. Spellings that also work are listed at the top of `pipeline/image_mode.py` and `pipeline/gemini_grid.py`.
+- NO DEFAULT: the value is the provider the user chose in the first command, or answered when asked (PROVIDER CHOICE above). Never write a value the user did not choose.
+- "qwen": the own serverless Qwen-Image-2512 model on Modal (rules in `rules_qwen_modal.md`).
+- "gemini_paid": the Gemini paid API pictures (rules in `rules_gemini_paid.md`).
+- "cloudflare": Cloudflare or the free providers (Cloudflare, pollinations and hfspace are one group with one rule file, `rules_cloudflare.md`).
+- "flow" (Google Flow on the home laptop, called Flow Laptop) or "flow_cloud" (Google Flow in a browser on a GitHub VM, called Flow Cloud): when the user asks for Google Flow pictures, and then ask or say which of the two.
+- The mode is only this package key: no repository variable changes the mode or the provider order any more (FLOW_IMAGES, FLOW_RUNNER and SHORTS_IMAGE_ORDER were removed). A missing or unknown value makes the code fall back to qwen, so never leave the key out: always write the value the user chose. Spellings that also work are listed at the top of `pipeline/image_mode.py` and `pipeline/gemini_grid.py`.
 - The environment variable IMAGE_MODE, when set, wins over the package key.
 
 The provider files: `rules_qwen_modal.md` (weak model, with its picture rules and guards), `rules_cloudflare.md` (Cloudflare and the free providers, weak models, with their picture rules and guards), `rules_gemini_paid.md`, `rules_flow_laptop.md` and `rules_flow_cloud.md` (paid models, plain prompts).
@@ -126,7 +138,7 @@ Naming: the Gemini paid API (API requests with GEMINI_PAID_API_KEY) is NOT Googl
 ## BUILD AND PUSH
 
 1. Build the whole package in chat, run the provider file's own checks on every scene (for Qwen, Cloudflare and the free providers the AUDIT of that file; for the paid providers the paid checks above), then write it into `jobs/package.json` in ONE push of the whole file, with the `_instructions` key copied word for word at the top (the story fields are the only new part).
-2. Set image_mode first ("qwen" unless the user names another mode).
+2. Set image_mode first, to the provider the user chose (PROVIDER CHOICE).
 3. Pushing this file starts a render and posts to Buffer; once the package is created and has passed its checks, commit it right away to start the run without waiting for approval.
 4. Keep the _rerun key as it is. The file holds only _rerun, the `_instructions` key and the one current story; a new package replaces the previous story completely.
 5. A commit that only changes the `_instructions` key or the rule files (no new story) carries [skip ci] in its message, so it starts no render and no Buffer post.
