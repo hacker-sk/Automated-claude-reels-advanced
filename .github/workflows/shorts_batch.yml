@@ -141,3 +141,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
+
+      # Gemini paid API debug files of every reel made in this run (gemini_debug/<reel>/): report, prompts, the generated SHEETS as the API
+      # returned them, and the panels before and after the upscaler.
+      - name: Upload the Gemini paid API debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-paid-api-report
+          path: gemini_debug
+          if-no-files-found: ignore
+          retention-days: 14

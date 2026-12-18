@@ -165,6 +165,13 @@ def build(run, entries, up_events, up_info, extra_notes=None):
     for e in entries:
         A('  ' + entry_line(e))
     A('')
+    A('DEBUG FILES (folder report/, uploaded as the artifact gemini-paid-api-report)')
+    A('  sheets/ ........................ every generated SHEET exactly as the API returned it, before slicing (one file per try)')
+    A('  panels_before_upscale/ ......... every panel after slicing, before the upscaler (scene_NN.png)')
+    A('  upscaled/ ...................... every panel after the upscaler (scene_NN.jpg, JPEG quality 95 to keep the artifact small; lossless PNGs are in flow-images)')
+    A('  sheet_N_prompt.txt ............. the exact prompt sent for each sheet')
+    A('  report.txt / report.json ....... this report')
+    A('')
     A('TOKENS (real numbers from the API answers)')
     A('  input (prompt) tokens ........ %s' % format(t['prompt'], ','))
     A('  image output tokens .......... %s' % format(t['image_out'], ','))

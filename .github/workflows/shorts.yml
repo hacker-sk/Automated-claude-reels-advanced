@@ -328,6 +328,17 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # DEBUG FILES of the Gemini paid API (also when the run failed): report.txt / report.json, the exact sheet prompts, every generated
+      # SHEET as the API returned it (sheets/), every panel before the upscaler (panels_before_upscale/) and after it (upscaled/).
+      - name: Upload the Gemini paid API debug files
+        if: always() && (steps.gem.outputs.mode == 'now' || steps.gem.outputs.mode == 'batch')
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-paid-api-report
+          path: gemini_out/report
+          if-no-files-found: ignore
+          retention-days: 14
+
   # ---------------------------------------------------------------------------------------------------------------------------------
   # FLOW LAPTOP: Google Flow on the HOME LAPTOP (self-hosted runner). Runs only when the package says image_mode "flow".
   # Small batches (flow-batch/run_shorts_laptop.js), with a runner and internet watch. Login: the 'Flow Manual Login' workflow.

@@ -258,10 +258,11 @@ def _edges(im, axis, n):
     return edges, 'dividers'
 
 
-def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None):
+def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None, dbg=None):
     """Cuts the sheet into the n panels, each trimmed to the wanted ratio (gemini_ratio) around its centre, whatever the ratio is, and
     enlarged to the wanted size (gemini_upscale) with the open-source Real-ESRGAN (pipeline/upscale.py). sheet_no / scenes only name the
-    pictures in the log; info (a dict) is filled with what the slicer did, for the run report."""
+    pictures in the log; info (a dict) is filled with what the slicer did, for the run report. dbg = the report folder: every panel is saved
+    there before the upscaler (panels_before_upscale/) and after it (upscaled/)."""
     from PIL import Image, ImageStat
     im = Image.open(io.BytesIO(data)).convert('RGB')
     W, H = im.size
@@ -307,6 +308,7 @@ def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None):
             raise Fail('panel %d still contains divider colour (the cut is off)' % (i + 1))
         if info is not None:
             info['panel_px'].append([p.width, p.height])
+        save_dbg_panel(p, dbg, 'panels_before_upscale', scenes[i] if scenes and i < len(scenes) else i + 1, 'png')
         panels.append(p)
     up = s.get('upscale', 2048)   # records saved before this setting existed get the default
     if up:
@@ -314,6 +316,8 @@ def slice_sheet(data, s, n, sheet_no=None, scenes=None, info=None):
         names = scenes or list(range(1, n + 1))
         panels = [upscale.upscale(p, up, tag='sheet %s panel %d -> scene %d' % (sheet_no or '?', k + 1, names[k] if k < len(names) else k + 1))
                   for k, p in enumerate(panels)]
+        for k, p in enumerate(panels):
+            save_dbg_panel(p, dbg, 'upscaled', names[k] if k < len(names) else k + 1, 'jpg')
     return panels
 
 
@@ -516,14 +520,36 @@ def cmd_flowmode():
 
 
 def save_raw_sheet(data, rdir, sheet_no, attempt):
-    """The sheet exactly as the API returned it (re-saved as JPEG, about 100-250 KB), for debugging the slicer and the prompts."""
+    """The generated SHEET exactly as the API returned it (the original bytes, nothing re-compressed), before it is sliced. For debugging
+    the slicer, the prompts and the upscaler: report/sheets/sheet_<n>_try_<k>.<png|jpg>."""
     try:
         from PIL import Image
         d = os.path.join(rdir, 'sheets')
         os.makedirs(d, exist_ok=True)
-        Image.open(io.BytesIO(data)).convert('RGB').save(os.path.join(d, 'sheet_%d_try_%d.jpg' % (sheet_no, attempt)), 'JPEG', quality=88, optimize=True)
+        fmt = (Image.open(io.BytesIO(data)).format or 'PNG').lower()
+        path = os.path.join(d, 'sheet_%d_try_%d.%s' % (sheet_no, attempt, {'jpeg': 'jpg'}.get(fmt, fmt)))
+        with open(path, 'wb') as f:
+            f.write(data)
+        say('Gemini paid API debug: sheet %d try %d saved as returned by the API (%s KB): report/sheets/%s' % (
+            sheet_no, attempt, format(round(len(data) / 1024), ','), os.path.basename(path)))
     except Exception as e:  # noqa
-        say('::warning::GEMINI PAID API: could not save the raw sheet %d for the debug files: %s' % (sheet_no, e))
+        say('::warning::GEMINI PAID API: could not save the generated sheet %d for the debug files: %s' % (sheet_no, e))
+
+
+def save_dbg_panel(img, dbg, folder, scene_no, ext):
+    """One panel for the debug files: report/<folder>/scene_<NN>.<ext>. Never fails the run."""
+    if not dbg:
+        return
+    try:
+        d = os.path.join(dbg, folder)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, 'scene_%02d.%s' % (scene_no, ext))
+        if ext == 'jpg':
+            img.convert('RGB').save(path, 'JPEG', quality=95, optimize=True)
+        else:
+            img.save(path)
+    except Exception as e:  # noqa
+        say('::warning::GEMINI PAID API: could not save panel %s of scene %s for the debug files: %s' % (folder, scene_no, e))
 
 
 def gen_sheet(sh, texts, s, ratio, attempt=1, rdir=None):
@@ -570,7 +596,7 @@ def gen_sheet(sh, texts, s, ratio, attempt=1, rdir=None):
                 save_raw_sheet(data, rdir, n, attempt)
             info = {}
             try:
-                panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=n, scenes=scenes, info=info)
+                panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=n, scenes=scenes, info=info, dbg=rdir)
             finally:
                 e['slice'] = info
                 e['sheet_px'] = info.get('sheet_px', [])
@@ -728,6 +754,7 @@ def check_one(rid):
     res = batch_results(op, ['sheet_%d' % i for i in b['idx']])
     bad = []
     tmp = tempfile.mkdtemp()
+    dbg = os.path.join(tmp, 'report')   # debug files, copied to Drive <record>/report at the end
     for i in b['idx']:
         sh = rec['sheets'][i]
         try:
@@ -746,7 +773,8 @@ def check_one(rid):
             data = image_from(it.get('response'))
             if not data:
                 raise Fail(why_none(it.get('response')))
-            panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=i + 1, scenes=[j + 1 for j in sh['scenes']])
+            save_raw_sheet(data, dbg, i + 1, sh['tries'])
+            panels = slice_sheet(data, s, len(sh['scenes']), sheet_no=i + 1, scenes=[j + 1 for j in sh['scenes']], dbg=dbg)
         except Fail as e:
             bad.append((i, str(e)))
             continue
@@ -759,6 +787,12 @@ def check_one(rid):
             p.save(os.path.join(d, 'scene_%02d.png' % (j + 1)))
         rc(['copy', d, '%s/%s/images' % (root(), rid)])
         sh['ok'] = True
+    if os.path.isdir(dbg):
+        try:
+            rc(['copy', dbg, '%s/%s/report' % (root(), rid)])
+            say('%s: Gemini paid API debug files (sheets as returned, panels before and after the upscaler) saved on Drive: %s/report' % (rid, rid))
+        except Exception as e:  # noqa
+            say('::warning::%s: could not save the debug files on Drive: %s' % (rid, str(e)[:200]))
     try:
         import upscale
         ev = upscale.events()
