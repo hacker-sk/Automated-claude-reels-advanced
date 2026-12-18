@@ -4,7 +4,7 @@
 Package keys (jobs/package.json, jobs/batch/*.json or jobs/queue/*.json):
   "image_mode":   "gemini_paid"   (the package decides who makes the pictures: qwen, cloudflare, flow, flow_cloud or gemini_paid)
   "gemini_grid":  1 | 2 | 4 | 9 (also "2x2", "3x3", "1x2" = rows x columns)      default 4
-  "gemini_ratio": "1:1" | "2:3" | "3:5"  width:height of ONE final picture      default "2:3"
+  "gemini_ratio": any width:height like "1:1", "2:3", "3:5", "4:5"  of ONE final picture      default "1:1"
   "gemini_size":  "1K" (default) | "2K" | "4K"
   "gemini_mode":  "batch" (default: 50% price, up to 24 h) | "now" (same run)
   "gemini_model": default gemini-nano-banana-2.1
@@ -70,7 +70,7 @@ def settings(pkg):
             die('gemini_grid "%s" must be 1, 2, 4, 9 or rows x columns like 2x2' % g)
     if not (1 <= rows <= 4 and 1 <= cols <= 4):
         die('gemini_grid "%s": rows and columns must be 1 to 4' % g)
-    m = re.match(r'^\s*(\d+)\s*:\s*(\d+)\s*$', str(pkg.get('gemini_ratio') or '2:3'))
+    m = re.match(r'^\s*(\d+)\s*:\s*(\d+)\s*$', str(pkg.get('gemini_ratio') or '1:1'))
     if not m:
         die('gemini_ratio must look like 2:3 (width:height)')
     w, h = int(m.group(1)), int(m.group(2))
@@ -93,16 +93,27 @@ def sheet_ratio(s):
     return min(SUPPORTED, key=lambda r: abs(math.log(val(r) / want)))
 
 
+GUTTER = (255, 0, 255)   # flat magenta divider colour: never part of the art, so the slicer can find the cut lines exactly
+
+
 def sheet_prompt(texts, s):
     rows, cols = s['rows'], s['cols']
     cells = rows * cols
     if cells == 1:
         return texts[0].strip()
-    head = ('Create ONE single image: a clean grid sheet of %d row(s) x %d column(s) = %d equal-size panels that fill the whole image '
-            'edge to edge. Panels are separated only by thin straight white lines. Each panel has the proportions %d:%d (width:height). '
-            'Do NOT add any text, captions, numbers, frames, borders or watermarks. Each panel is its own complete full-frame scene, drawn '
-            'in exactly the same art style, with the same characters, the same faces and the same colour palette in every panel. '
-            'Reading order is left to right, then top to bottom.' % (rows, cols, cells, s['w'], s['h']))
+    head = (
+        'Create ONE single image that is a precise contact sheet of %d row(s) x %d column(s) = %d panels. '
+        'LAYOUT RULES (very important, the image is cut apart by a program afterwards): '
+        '(1) All %d panels are exactly the same size and have the proportions %d:%d (width:height). '
+        '(2) The panels are separated by straight dividers of FLAT PURE MAGENTA (RGB 255,0,255), each about 2%% of the image width wide, '
+        'perfectly horizontal or perfectly vertical, the same width everywhere, with no gradient, no shadow and no texture. '
+        'The magenta appears ONLY in these dividers, never inside a panel. '
+        '(3) The outer edge of the image has NO border and no margin: the outer panels run right to the image edge. '
+        '(4) Every panel is its own complete, full-frame picture that fills its panel edge to edge, drawn in exactly the same art style, '
+        'with the same characters, the same faces and the same colour palette in every panel. Nothing from one panel crosses into another panel or touches a divider: '
+        'keep every subject and its limbs, objects and shadows well inside its own panel with a small safe margin. '
+        '(5) No text, captions, numbers, frames, rounded corners, borders or watermarks anywhere. '
+        'Reading order is left to right, then top to bottom.' % (rows, cols, cells, cells, s['w'], s['h']))
     parts = []
     for i in range(cells):
         r, c = divmod(i, cols)
@@ -110,7 +121,7 @@ def sheet_prompt(texts, s):
         if i < len(texts):
             parts.append('%s:\n%s' % (tag, texts[i].strip()))
         else:
-            parts.append('%s: leave this panel completely plain white.' % tag)
+            parts.append('%s: fill this panel with one flat mid-grey colour and nothing else.' % tag)
     return head + '\n\n' + '\n\n'.join(parts)
 
 
@@ -161,20 +172,72 @@ def count_calls(n):
         die('spending cap reached: %d sheets in this run, the limit is %d (GEMINI_MAX_SHEETS). Nothing more was sent.' % (CALLS, cap))
 
 
+def _gutter_runs(im, axis):
+    """Runs (start, end) of pixel columns (axis 'x') or rows (axis 'y') that are mostly magenta divider colour."""
+    from PIL import Image, ImageChops
+    r, g, b = im.split()
+    mask = ImageChops.darker(ImageChops.darker(r.point(lambda v: 255 if v > 170 else 0), b.point(lambda v: 255 if v > 170 else 0)),
+                             g.point(lambda v: 255 if v < 120 else 0))
+    W, H = im.size
+    prof = mask.resize((W, 1), Image.BOX) if axis == 'x' else mask.resize((1, H), Image.BOX)
+    vals = list(prof.getdata())
+    runs, start = [], None
+    for i, v in enumerate(vals):
+        if v > 200 and start is None:
+            start = i
+        elif v <= 200 and start is not None:
+            runs.append((start, i))
+            start = None
+    if start is not None:
+        runs.append((start, len(vals)))
+    return [r for r in runs if r[1] - r[0] >= max(2, len(vals) // 400)]
+
+
+def _edges(im, axis, n):
+    """[(start, end)] of the n panels along one axis. Cut along the divider lines the model drew (found by colour, checked against the
+    expected place); when they are not clearly there, fall back to equal parts. Returns (edges, how)."""
+    size = im.size[0] if axis == 'x' else im.size[1]
+    equal = [(round(i * size / n), round((i + 1) * size / n)) for i in range(n)]
+    if n == 1:
+        return equal, 'single'
+    runs = _gutter_runs(im, axis)
+    cuts = []
+    for k in range(1, n):
+        want = k * size / n
+        near = [r for r in runs if abs((r[0] + r[1]) / 2.0 - want) <= 0.3 * size / n]
+        if not near:
+            return equal, 'equal (divider %d not found)' % k
+        cuts.append(min(near, key=lambda r: abs((r[0] + r[1]) / 2.0 - want)))
+    edges, prev = [], 0
+    for c in cuts:
+        edges.append((prev, c[0]))
+        prev = c[1]
+    edges.append((prev, size))
+    widths = [b - a for a, b in edges]
+    if min(widths) < 0.7 * (size / n) or max(widths) > 1.3 * (size / n):
+        return equal, 'equal (dividers look wrong)'
+    return edges, 'dividers'
+
+
 def slice_sheet(data, s, n):
+    """Cuts the sheet into the n panels, each trimmed to the wanted ratio (gemini_ratio) around its centre, whatever the ratio is."""
     from PIL import Image, ImageStat
     im = Image.open(io.BytesIO(data)).convert('RGB')
     W, H = im.size
     if W < 256 or H < 256:
         raise Fail('sheet too small (%dx%d)' % (W, H))
     rows, cols = s['rows'], s['cols']
+    xs, how_x = _edges(im, 'x', cols)
+    ys, how_y = _edges(im, 'y', rows)
+    say('Gemini paid slicer: sheet %dx%d, columns cut by %s, rows cut by %s' % (W, H, how_x, how_y))
     target = s['w'] / float(s['h'])
     panels = []
     for i in range(n):
         r, c = divmod(i, cols)
-        x0, x1 = round(c * W / cols), round((c + 1) * W / cols)
-        y0, y1 = round(r * H / rows), round((r + 1) * H / rows)
-        ix, iy = round((x1 - x0) * 0.012), round((y1 - y0) * 0.012)
+        x0, x1 = xs[c]
+        y0, y1 = ys[r]
+        found = how_x == 'dividers' or how_y == 'dividers'
+        ix, iy = round((x1 - x0) * (0.008 if found else 0.012)), round((y1 - y0) * (0.008 if found else 0.012))
         p = im.crop((x0 + ix, y0 + iy, x1 - ix, y1 - iy))
         pw, ph = p.size
         if pw / float(ph) > target:
@@ -187,6 +250,9 @@ def slice_sheet(data, s, n):
             p = p.crop((0, top, pw, top + nh))
         if max(ImageStat.Stat(p.convert('L')).stddev) < 4:
             raise Fail('panel %d is blank' % (i + 1))
+        mg = sum(1 for px in p.resize((32, 32)).getdata() if px[0] > 200 and px[2] > 200 and px[1] < 90)
+        if mg > 40:
+            raise Fail('panel %d still contains divider colour (the cut is off)' % (i + 1))
         panels.append(p)
     return panels
 
