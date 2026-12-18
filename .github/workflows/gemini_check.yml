@@ -1,9 +1,12 @@
 name: Gemini Check
 
 # Every 3 hours: looks at the pending Gemini PAID batch jobs saved on Google Drive (<DRIVE_FOLDER or FlowBatch>/gemini-pending).
-# Finished job -> slices the sheets into scene pictures on Drive -> starts Hindi Shorts (shorts.yml) with them, one package at a time.
-#   Standalone reel: Hindi Shorts uploads it as soon as it is rendered.
-#   Batch package (it has publish_at): it keeps its slot, or the next free slot after the last one (SHORTS_INTERVAL_HOURS, default 4).
+# Finished job -> slices the sheets into scene pictures on Drive, then:
+#   Standalone reel (made by Hindi Shorts): starts shorts.yml with the pictures; it posts as soon as the video is rendered, or at publish_at
+#                   (the package keeps its slot, or takes the next free slot after the last one, SHORTS_INTERVAL_HOURS, default 4).
+#   Batch reel (made by Shorts Batch): the package goes back into jobs/batch/ on main and Shorts Batch is started. It renders the reel and
+#                   writes reels/ready/, and the Reel Scheduler posts it as for every batch reel. (Batch reels need this file on main.)
+# The voice and word timing were made once, when the batch was submitted; the render takes them from Drive.
 # A failed sheet gets ONE retry in a small batch. A job that fails, or is not finished after 49 hours, fails this run loudly (red).
 # Nothing is ever regenerated at full price. Secrets: GEMINI_PAID_API_KEY (only this key), RCLONE_CONF.
 # Optional repository variables: GEMINI_MAX_SHEETS (spending cap per run, default 40), GEMINI_READY_DELAY_MIN (20), SHORTS_INTERVAL_HOURS (4), DRIVE_FOLDER.
@@ -14,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 concurrency:
