@@ -596,6 +596,162 @@ async function main() {
   // The seed set of known image urls: what the page shows now is never a "new image" later.
   try { (await domImages()).forEach((x) => SEEN_URLS.add(normUrl(x.src))); } catch (e) {}
 
+  // ---- IMAGE LEDGER (2026-12-19): identity + history of every prompt and every image; see image_ledger.js ----
+  // Nothing above is changed: the functions are wrapped from here, so every attempt, block, picture and saved file is written to
+  // long_debug/image_ledger.jsonl / .md, and a picture that Flow made but that was not saved is looked for again (page + larger copy) and reported.
+  const ledger = require("./image_ledger");
+  const SCN = (i) => (SCENE_IDS.length === prompts.length && SCENE_IDS[i] ? SCENE_IDS[i] : (ledger.tagOf(prompts[i]) || i + 1)); // scene number of prompt i
+  prompts.forEach((p, i) => ledger.prompt(SCN(i), i + 1, p));
+  const GRID = [];                 // per prompt index: pictures that appeared on the Flow page while it was the active prompt
+  const GRID_KNOWN = new Set();    // every picture address seen on the page so far (the ones there at the start are not new)
+  let lastIdx = -1;
+  let gridBusy = false;
+  try { (await domImages()).forEach((x) => GRID_KNOWN.add(normUrl(x.src))); } catch (e) {}
+
+  // why a captured picture cannot be used (empty = usable); worked out BEFORE the picture is saved (a saved picture would be its own duplicate)
+  const rejectReason = (x) => {
+    const why = [];
+    if (!matchesAspect(x.size, ASP)) why.push("shape " + (x.size ? x.size.w + "x" + x.size.h : "unknown") + " is not " + ASP.label);
+    if (MIN_WIDTH && x.size && x.size.w < MIN_WIDTH) why.push("too small " + x.size.w + " < " + MIN_WIDTH + " px wide");
+    if (HASHES.has(sha(x.buf))) why.push("same picture was already saved");
+    return why.join("; ");
+  };
+
+  // every picture that shows up on the Flow page is recorded with the prompt that was active and its position in the page
+  async function trackGrid() {
+    const idx = cur ? cur.idx : lastIdx;
+    if (idx < 0 || gridBusy) return;
+    gridBusy = true;
+    try {
+      const list = await flow.evaluate(() => [...document.querySelectorAll("img")].map((im, k) => ({ src: im.currentSrc || im.src || "", w: im.naturalWidth || 0, h: im.naturalHeight || 0, k })).filter((x) => x.src && x.w >= 300)).catch(() => []);
+      for (const x of list) {
+        const key = normUrl(x.src);
+        if (GRID_KNOWN.has(key)) continue;
+        GRID_KNOWN.add(key);
+        (GRID[idx] = GRID[idx] || []).push({ src: x.src, w: x.w, h: x.h });
+        ledger.grid(SCN(idx), { prompt_no: idx + 1, attempt: state[idx].attempts, grid_index: x.k, w: x.w, h: x.h, url: safeUrl(x.src) });
+      }
+    } catch (e) {} finally { gridBusy = false; }
+  }
+  const gridTimer = setInterval(() => { trackGrid(); }, 3000);
+  if (gridTimer.unref) gridTimer.unref();
+
+  // bigger copies of a thumbnail address (Google image links end in =w382-h512 or =s512; other links may carry w= / size=)
+  function upsizeUrls(src) {
+    const out = [];
+    const u = String(src || "");
+    if (!u || /^(blob|data):/.test(u)) return out;
+    const m = /=(?:[whs]\d+[^=\/?#]*)$/.exec(u);
+    if (m) { out.push(u.slice(0, m.index) + "=s0"); out.push(u.slice(0, m.index) + "=w2048"); }
+    if (/[?&](w|width|size|s)=\d+/i.test(u)) out.push(u.replace(/([?&])(w|width|size|s)=\d+/ig, "$1$2=2048"));
+    return [...new Set(out)];
+  }
+
+  // Flow made a picture for prompt i (it is on the page) but nothing was saved: fetch what is on the page, try larger copies, save the best usable one.
+  async function recoverPrompt(i) {
+    if (files[i]) return true;
+    const grid = (GRID[i] || []).slice().sort((a, b) => b.w - a.w);
+    if (!grid.length) return false;
+    const c = { idx: i, cands: [], first: Date.now() };
+    for (const g of grid.slice(0, 4)) {
+      for (const u of [g.src].concat(upsizeUrls(g.src))) {
+        const buf = await fetchImg(u);
+        if (!buf || buf.length < 30000) { if (u !== g.src) ledger.recovery(SCN(i), { prompt_no: i + 1, ok: false, how: "larger copy", url: safeUrl(u), why: "nothing usable came back" }); continue; }
+        const ext = imgType(buf);
+        if (!ext) continue;
+        const size = imageSize(buf);
+        c.cands.push({ buf, ext, size, url: safeUrl(u), via: u === g.src ? "page-recover" : "page-larger" });
+        if (u !== g.src) ledger.recovery(SCN(i), { prompt_no: i + 1, ok: !!(size && size.w > g.w), how: "larger copy", url: safeUrl(u), from: g.w + "x" + g.h, to: size ? size.w + "x" + size.h : "unknown" });
+      }
+    }
+    if (!c.cands.length) return false;
+    const r = finalizePrompt(i, c);
+    ledger.recovery(SCN(i), { prompt_no: i + 1, ok: r === "saved", how: "saved from the page", result: r, tried: c.cands.length });
+    if (r === "saved") console.log("Image ledger: scene " + pad(SCN(i), 3) + " - a picture that was on the Flow page was recovered and saved (" + files[i] + ")");
+    return r === "saved";
+  }
+
+  // finalizePrompt: same behaviour, plus one ledger record per captured picture (id, size, verdict + reason, file) and a checked "saved" record
+  const __finalizeOrig = finalizePrompt;
+  finalizePrompt = function (i, c) {
+    const attemptNo = state[i] ? state[i].attempts : 0;
+    const pre = (c && c.cands ? c.cands : []).map((x, k) => ({ x, k, id: ledger.imageId(SCN(i), attemptNo, k + 1, x.buf), reason: rejectReason(x), rej: "rejected/scene_" + pad(i + 1, 2) + "_" + (k + 1) + x.ext }));
+    const res = __finalizeOrig(i, c);
+    try {
+      let chosen = null;
+      if (res === "saved" && files[i]) {
+        const sb = fs.readFileSync(path.join(FINAL_DIR, files[i]));
+        const ss = ledger.sha8(sb);
+        chosen = pre.find((p) => ledger.sha8(p.x.buf) === ss) || null;
+        const sceneNo = SCENE_IDS.length === prompts.length ? SCENE_IDS[i] : 0;
+        let cacheFile = "";
+        if (sceneNo) { try { cacheFile = fs.readdirSync(CACHE).find((f) => f.indexOf("scene_" + pad(sceneNo, 3) + ".") === 0) || ""; } catch (e) {} }
+        const id = chosen ? chosen.id : ledger.imageId(SCN(i), attemptNo, 0, sb);
+        ledger.saved(SCN(i), { id, prompt_no: i + 1, attempt: attemptNo, file: "final/" + files[i], cache: cacheFile ? path.basename(CACHE) + "/" + cacheFile : "", bytes: sb.length, w: chosen && chosen.x.size ? chosen.x.size.w : null, h: chosen && chosen.x.size ? chosen.x.size.h : null, sha8: ss, verified: sb.length > 0 && (!sceneNo || !!cacheFile) });
+        const row = kept[kept.length - 1];
+        if (row && row.file === "final/" + files[i]) row.id = id;
+        if (sceneNo && !cacheFile) console.log("::warning::Image ledger: scene " + pad(sceneNo, 3) + " is in downloads/final but NOT in " + path.basename(CACHE) + " - the video step may not find it");
+      }
+      pre.forEach((p) => {
+        const isChosen = chosen && p.id === chosen.id;
+        ledger.candidate(SCN(i), { id: p.id, prompt_no: i + 1, attempt: attemptNo, via: p.x.via, bytes: p.x.buf.length, w: p.x.size ? p.x.size.w : null, h: p.x.size ? p.x.size.h : null,
+          verdict: isChosen ? "chosen" : (res === "saved" && !p.reason ? "not chosen (another picture of the same prompt was larger)" : "rejected"), reason: p.reason,
+          file: isChosen ? "final/" + files[i] : (res === "rejected" ? p.rej : "") });
+      });
+    } catch (e) { console.log("::warning::image ledger (finalize): " + String(e && e.message).slice(0, 120)); }
+    return res;
+  };
+
+  // attemptPrompt: same behaviour, plus attempt + result records; a prompt that gave no usable picture is checked against what is on the page
+  const __attemptOrig = attemptPrompt;
+  attemptPrompt = async function (i) {
+    lastIdx = i;
+    const n = state[i].attempts + 1;
+    ledger.attempt(SCN(i), i + 1, n);
+    const t0 = Date.now();
+    let r = null;
+    try { r = await __attemptOrig(i); }
+    catch (e) { ledger.result(SCN(i), i + 1, n, "error", { error: String(e && e.message).slice(0, 200) }); throw e; }
+    ledger.result(SCN(i), i + 1, n, r, { secs: Math.round((Date.now() - t0) / 1000), ui_status: state[i].ui_status });
+    if ((r === "rejected" || r === "timeout" || r === "failed") && !files[i]) {
+      try {
+        await trackGrid();
+        if (await recoverPrompt(i)) { state[i].ui_status = "recovered"; ledger.result(SCN(i), i + 1, n, "recovered", {}); return "done"; }
+      } catch (e) { console.log("::warning::image ledger (recover): " + String(e && e.message).slice(0, 120)); }
+    }
+    return r;
+  };
+
+  // recoverFromBlock: same behaviour, plus a record of the block, the retries used and how it ended
+  const __blockOrig = recoverFromBlock;
+  recoverFromBlock = async function (i) {
+    ledger.event(SCN(i), "block_recovery_start", { prompt_no: i + 1, retries_used_before: blockRetriesUsed });
+    const r = await __blockOrig(i);
+    ledger.event(SCN(i), "block_recovery_end", { prompt_no: i + 1, result: r, retries_used: blockRetriesUsed });
+    return r;
+  };
+
+  // End of the batch (before the browser closes): one more look for pictures that were made but not saved, then the ledger verdict per scene
+  let reconciled = false;
+  const planNow = () => prompts.map((p, i) => ({ scene: SCN(i), prompt_no: i + 1, file: files[i] || null, cached: !!(SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i])) }));
+  async function finalSweep() {
+    if (reconciled) return;
+    reconciled = true;
+    try {
+      lastIdx = Math.max(lastIdx, 0);
+      await trackGrid();
+      for (let i = 0; i < prompts.length; i++) {
+        if (files[i] || (SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i]))) continue;
+        try { await recoverPrompt(i); } catch (e) {}
+      }
+      ledger.reconcile(planNow());
+    } catch (e) { console.log("::warning::image ledger (final sweep): " + String(e && e.message).slice(0, 120)); }
+  }
+  const __ctxClose = context.close.bind(context);
+  context.close = async (...a) => { await finalSweep(); return __ctxClose(...a); };
+  // the batch stopped early (an error was thrown): the ledger still says what happened to every scene
+  process.once("exit", () => { if (!reconciled) { reconciled = true; try { ledger.reconcile(planNow(), { early: true }); } catch (e) {} } });
+
   // ---- main loop: one prompt at a time ----
   for (let i = 0; i < prompts.length && !blocked; i++) {
     if (timeLeft() < 4 * 60000) { console.log("::warning::Time budget used up - the remaining scenes are left for the next batch / round"); break; }
