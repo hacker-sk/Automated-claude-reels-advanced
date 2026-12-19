@@ -7,6 +7,7 @@
 //   3. else the last 5 digits of GITHUB_RUN_ID (then the Library is shared by the batches / passes / re-runs of one GitHub run only)
 // So a run that was cancelled and is started again with the SAME package finds its Library in the sidebar by the key and opens it, instead of
 // creating a second one; a NEW package has different prompts, so a different key, and always gets a new Library.
+// info() = { key, source: "package" | "github-run", from: where the key came from }
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -20,7 +21,7 @@ function fromFile() {
   const run = String(process.env.GITHUB_RUN_ID || "local");
   try {
     const c = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
-    if (c && c.run === run && clean(c.key)) return { key: clean(c.key), source: "package (prompts file " + c.file + ")" };
+    if (c && c.run === run && clean(c.key)) return { key: clean(c.key), source: "package", from: "prompts file " + c.file };
   } catch (e) {}
   const files = [process.env.FLOW_PACKAGE_FILE, "prompts/shorts_flow.json"].filter(Boolean);
   for (const f of files) {
@@ -28,7 +29,7 @@ function fromFile() {
       const buf = fs.readFileSync(path.resolve(__dirname, f));
       const key = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
       try { fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify({ run, key, file: f, saved: new Date().toISOString() })); } catch (e) {}
-      return { key, source: "package (prompts file " + f + ")" };
+      return { key, source: "package", from: "prompts file " + f };
     } catch (e) {}
   }
   return null;
@@ -37,10 +38,10 @@ function fromFile() {
 function info() {
   if (memo) return memo;
   const k = clean(process.env.FLOW_PACKAGE_KEY).slice(0, 12);
-  if (k) return (memo = { key: k, source: "package (FLOW_PACKAGE_KEY)" });
+  if (k) return (memo = { key: k, source: "package", from: "FLOW_PACKAGE_KEY" });
   const f = fromFile();
   if (f) return (memo = f);
-  return (memo = { key: clean(String(process.env.GITHUB_RUN_ID || "local").slice(-5)) || "local", source: "github-run" });
+  return (memo = { key: clean(String(process.env.GITHUB_RUN_ID || "local").slice(-5)) || "local", source: "github-run", from: "GITHUB_RUN_ID" });
 }
 const key = () => info().key;
 function libraryName() {
