@@ -27,6 +27,8 @@
 //     re-checks the settings, and sends the same prompt again. Flow is only reloaded when a new pass / session starts.
 //   - when the internet is gone the run waits for it (DNS check) instead of counting that as a block
 //   - time budget FLOW_MAX_WAIT_MIN (set by run_long.js): no new prompt is started in the last 4 minutes
+//   - library guard (library_guard.js, 2026-12-19): before the settings and the first prompt, this run's own new Library (run-<time>-<runid>) must be in
+//     Flow's sidebar; when it is not, it is created now, and when that fails the batch stops with a loud error (FLOW_LIBRARY_GUARD=off to switch off)
 //
 // Env: PROMPTS_FILE, FLOW_COUNT (forced to 1), FLOW_MODEL, FLOW_ASPECT, FLOW_SCENE_IDS, LONG_CACHE, FLOW_MAX_WAIT_MIN, FLOW_DELAY_MIN / FLOW_DELAY_MAX (s),
 // FLOW_DELAY_BROWSE_MIN (s, default 60), FLOW_PROMPT_WAIT_SECONDS (default 180), FLOW_MIN_WIDTH (default 600), FLOW_BLOCK_RETRIES, FLOW_TYPE_MODE.
@@ -330,6 +332,9 @@ async function main() {
     const signedOut = flow.url().indexOf("accounts.google.com") !== -1 || /\bsign in\b/i.test(t.slice(0, 200)) && !/Projects|Quick Flows/i.test(t);
     throw new Error((signedOut ? "AUTH FAILED: Flow is signed out (ended on " : "PROJECT NOT OPENED: Flow home loaded but the project could not be opened (ended on ") + safeUrl(flow.url()) + "). " + (signedOut ? "Run Flow Cloud Login Refresh / Flow Manual Login again." : "Set FLOW_PROJECT_URL or flowProjectName. Page text: " + redact(t)));
   }
+
+  // Library guard (2026-12-19): this run's own new Library must be in the sidebar before anything is typed. See library_guard.js.
+  await require("./library_guard").ensureRunLibrary(flow, human);
 
   async function applySceneSettings() {
     await flow.bringToFront().catch(() => {});
@@ -636,4 +641,3 @@ main().catch((e) => {
   try { EVID.error = redact(e && e.message); fs.writeFileSync(path.join(DEBUG_DIR, "flow-network.json"), JSON.stringify(EVID, null, 2)); fs.writeFileSync(path.join(DEBUG_DIR, "direct-images.json"), JSON.stringify(CAND_LOG, null, 2)); } catch (_) {}
   process.exit(1);
 });
-
