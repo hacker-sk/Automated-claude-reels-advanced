@@ -1,10 +1,12 @@
 // One-time step per Flow run: create a brand-new Library (the + next to "Library" in Flow's sidebar) right after the
-// project loads, before anything else, and give it a unique name (run-<time>-<runid>). Then OPEN that collection so the
+// project loads, before anything else, and give it a unique name (run-<time>-<package key>, see package_key.js: the key is what lets a re-run of the
+// same package find this Library again). Then OPEN that collection so the
 // prompt bar belongs to it and generations are saved inside it (not under "All media"). Returns false when the sidebar is
 // not there yet (not logged in), so the caller can try again after the next page load; true once the step has been handled
 // (even if it could not be confirmed).
 // Before that, project_rotation.js runs from here: every 4-5 runs (all workflows together) a brand-new Flow project is created and used
 // (FLOW_PROJECT_ROTATION=off switches that part off; FLOW_FRESH_LIBRARY=off in human.js skips this whole file, rotation included).
+// library_guard.js (called by run_flow_direct.js) decides WHETHER this step is needed: it is skipped when the package's Library already exists.
 const fs = require("fs");
 const path = require("path");
 
@@ -55,7 +57,7 @@ async function ensureFreshLibrary(page, h) {
   }
   await h.pause(900, 1800);
 
-  const name = "run-" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12) + "-" + String(process.env.GITHUB_RUN_ID || "local").slice(-5);
+  const name = require("./package_key").libraryName(); // run-<time>-<package key>
   let named = false;
 
   // Flow renames INLINE: the new "Untitled collection" row in the sidebar turns into an input with its text selected and a
