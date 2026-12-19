@@ -1,8 +1,9 @@
 // Image ledger: one identity and one history for every prompt and every image Flow makes, so nothing can get lost without a trace.
 //
 // Files (long_debug/ is uploaded with the debug files of the run):
-//   long_debug/image_ledger.jsonl   every event, one JSON line each, all batches and passes of the run (append only)
+//   long_debug/image_ledger.jsonl   every event, one JSON line each, all batches and passes of the run (append only, kept between runs on the laptop)
 //   long_debug/image_ledger.md      the readable table, one row per scene, rewritten at the end of every batch
+//   long_debug/prior_ledgers/       copies of earlier runs' ledgers of the SAME package, restored from Google Drive (see "Cross-run link")
 //
 // Identity:
 //   scene      the scene number (FLOW_SCENE_IDS, else the [sNN] tag at the start of the prompt, else the position in the batch)
@@ -10,32 +11,45 @@
 //   image id   S<scene>-A<attempt>-C<candidate>-<8 hex of the picture's SHA-256>, e.g. S007-A1-C2-3f9a1c2b
 //              (candidate = which picture of that attempt; the picture's own hash is part of the id)
 // Events: prompt | attempt | result (done / rejected / failed / timeout / blocked / recovered / error) | candidate (every picture captured, with
-// size, verdict chosen / rejected + reason, and file) | grid (every picture that appeared on the Flow page, with its position in the page) |
-// saved (the file in downloads/final and long_images, checked after writing) | recovery | block_recovery_start / _end | note.
+// size, verdict chosen / rejected + reason, and file) | grid (every picture that appeared on the Flow page, with its position in the page and its
+// address) | saved (the file in downloads/final and long_images, checked after writing) | recovery | block_recovery_start / _end | note.
 // Verdict of a scene at the end of a batch (reconcile):
 //   SAVED                  a picture is saved under the scene's name (and in the cache for the video)
 //   CREATED BUT NOT USED   Flow made a picture (captured or seen on the page) but no file was saved for it - a loud ::error:: with the ids
 //   BLOCKED                Flow's "unusual activity" notice stopped the prompt, nothing was made
 //   FAILED / TIMEOUT       Flow reported a failure or no picture came in time
 //   NOT STARTED            the prompt was never sent in this run
+//
+// Cross-run link (2026-12-19): a run that was cancelled and is started again with the SAME package (same package key, see package_key.js)
+// reads the history of the earlier run(s) of that package (prior()). A scene whose last earlier attempt was cut off / timed out / failed / was rejected
+// and that has pictures on the page of the reused Library is NOT sent again first: those pictures are fetched again and saved (run_flow_direct.js,
+// recoverFromEarlierRun). The history is kept on the laptop (long_debug/) and, when RCLONE_CONF is set, copied to Google Drive
+// (<DRIVE_FOLDER or FlowBatch>/ledger-<package key>/run-<id>.jsonl) and restored from there at the start (restoreHistory / pushHistory).
+// The link only works when the package key comes from the package (FLOW_PACKAGE_KEY or the prompts file), not from the GitHub run number.
 "use strict";
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { spawnSync } = require("child_process");
 
 const DIR = path.join(__dirname, "long_debug");
 const JSONL = path.join(DIR, "image_ledger.jsonl");
 const MD = path.join(DIR, "image_ledger.md");
+const PRIOR_DIR = path.join(DIR, "prior_ledgers");
 const RUN = String(process.env.GITHUB_RUN_ID || "local");
+const PROC = RUN + "-" + process.pid + "-" + Date.now().toString(36); // this process; a re-run job of the same GitHub run is another process
+const DRIVE_FOLDER = (process.env.DRIVE_FOLDER || "FlowBatch").replace(/^\/+|\/+$/g, "");
 let PKG = "";
-try { PKG = require("./package_key").key(); } catch (e) {}
+let PKG_SOURCE = "";
+try { const inf = require("./package_key").info(); PKG = inf.key; PKG_SOURCE = inf.source; } catch (e) {}
 
 const sha8 = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
 const pad = (n, w) => String(n).padStart(w, "0");
 const tagOf = (text) => { const m = /\[s(\d{1,4})\]/i.exec(String(text || "").slice(0, 40)); return m ? parseInt(m[1], 10) : 0; };
 
 function write(ev, data) {
-  const row = Object.assign({ t: new Date().toISOString(), run: RUN, pkg: PKG, ev }, data);
+  const row = Object.assign({ t: new Date().toISOString(), run: RUN, proc: PROC, pkg: PKG, ev }, data);
   try { fs.mkdirSync(DIR, { recursive: true }); fs.appendFileSync(JSONL, JSON.stringify(row) + "\n"); } catch (e) {}
   return row;
 }
@@ -49,6 +63,85 @@ const saved = (scene, d) => write("saved", Object.assign({ scene }, d));
 const grid = (scene, d) => write("grid", Object.assign({ scene }, d));
 const recovery = (scene, d) => write("recovery", Object.assign({ scene }, d));
 const event = (scene, name, d) => write(name, Object.assign({ scene }, d || {}));
+
+// ---- cross-run link ----
+const canLink = () => !!PKG && PKG_SOURCE === "package";
+
+// Runs rclone against the Drive of the run (best effort, never throws, never prints the config).
+function rclone(args) {
+  const conf = (process.env.RCLONE_CONF || "").trim();
+  if (!conf) return { ok: false, why: "RCLONE_CONF is not set" };
+  if (spawnSync("rclone", ["version"], { stdio: "ignore" }).status !== 0) return { ok: false, why: "rclone not found" };
+  const cf = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "rclone-ledger-" + process.pid + ".conf");
+  try {
+    fs.writeFileSync(cf, conf, { mode: 0o600 });
+    const r = spawnSync("rclone", args.concat(["--config", cf, "--retries", "2"]), { stdio: "ignore", timeout: 45000 });
+    return { ok: r.status === 0, why: "exit " + r.status };
+  } catch (e) { return { ok: false, why: String(e && e.message).slice(0, 100) }; }
+  finally { try { fs.rmSync(cf, { force: true }); } catch (e) {} }
+}
+const driveDir = () => "gdrive:" + DRIVE_FOLDER + "/ledger-" + PKG;
+let restored = false;
+// Start of the run: bring back the ledgers of earlier runs of this package from Drive (the laptop's own long_debug/ is read as well).
+function restoreHistory() {
+  if (restored || !canLink()) return;
+  restored = true;
+  try { fs.mkdirSync(PRIOR_DIR, { recursive: true }); } catch (e) {}
+  const r = rclone(["copy", driveDir(), PRIOR_DIR, "--ignore-existing"]);
+  console.log("Image ledger: earlier history of package " + PKG + " from Google Drive: " + (r.ok ? "restored" : "not restored (" + r.why + ") - the laptop's own long_debug/ is still used"));
+}
+// Backup of this run's ledger to Drive (called after every prompt and at the end of the batch).
+function pushHistory() {
+  if (!canLink()) return;
+  const r = rclone(["copyto", JSONL, driveDir() + "/run-" + RUN + ".jsonl"]);
+  if (!r.ok && !/not set/.test(r.why)) console.log("::warning::Image ledger: the history could not be copied to Google Drive (" + r.why + ")");
+}
+
+// What the EARLIER runs of this package left behind, per scene. Only scenes with NO saved picture and whose last attempt gave nothing usable
+// (cut off by a cancel = no result, or timeout / failed / rejected / error) and that have pictures on the page are returned:
+//   Map scene -> { prompt_id, run, attempt, result, pics: [{ src, w, h }] }
+function prior() {
+  const out = new Map();
+  if (!canLink()) return out;
+  const files = [JSONL];
+  try { for (const f of fs.readdirSync(PRIOR_DIR)) if (/\.jsonl$/i.test(f)) files.push(path.join(PRIOR_DIR, f)); } catch (e) {}
+  const S = new Map();
+  const seen = new Set();
+  for (const file of files) {
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { continue; }
+    for (const line of text.split("\n")) {
+      if (!line.trim() || seen.has(line)) continue;
+      seen.add(line);
+      let r = null;
+      try { r = JSON.parse(line); } catch (e) { continue; }
+      if (!r || r.pkg !== PKG || r.proc === PROC || r.scene == null) continue;
+      let s = S.get(r.scene);
+      if (!s) { s = { prompt_id: "", saved: false, att: new Map() }; S.set(r.scene, s); }
+      const att = () => {
+        const k = (r.proc || r.run) + "#" + (r.attempt || 0);
+        let x = s.att.get(k);
+        if (!x) { x = { run: r.run, attempt: r.attempt || 0, t: "", result: null, pics: new Map() }; s.att.set(k, x); }
+        if (r.t && r.t > x.t) x.t = r.t;
+        return x;
+      };
+      if (r.ev === "prompt") s.prompt_id = r.prompt_id || s.prompt_id;
+      else if (r.ev === "saved") s.saved = true;
+      else if (r.ev === "attempt") att();
+      else if (r.ev === "result") { const x = att(); x.result = r.result; if (r.result === "recovered") s.saved = true; }
+      else if (r.ev === "grid" && r.src) att().pics.set(r.src, { src: r.src, w: r.w || 0, h: r.h || 0 });
+    }
+  }
+  for (const [scene, s] of S) {
+    if (s.saved || !s.prompt_id || !s.att.size) continue;
+    let last = null;
+    for (const x of s.att.values()) if (!last || x.t > last.t) last = x;
+    if (!last || !last.pics.size) continue;
+    if (last.result && ["timeout", "failed", "rejected", "error"].indexOf(last.result) === -1) continue;
+    out.set(scene, { prompt_id: s.prompt_id, run: last.run, attempt: last.attempt, result: last.result || "cut off (no result)", pics: [...last.pics.values()] });
+  }
+  return out;
+}
 
 // Folds the events of THIS run into one record per scene.
 function fold() {
@@ -129,4 +222,4 @@ function reconcile(plan, opt) {
   return { problems };
 }
 
-module.exports = { prompt, attempt, result, candidate, saved, grid, recovery, event, reconcile, imageId, sha8, tagOf };
+module.exports = { prompt, attempt, result, candidate, saved, grid, recovery, event, reconcile, imageId, sha8, tagOf, prior, restoreHistory, pushHistory };
