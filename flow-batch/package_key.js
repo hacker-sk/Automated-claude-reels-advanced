@@ -1,12 +1,21 @@
-// Package key + Library name, shared by fresh_library.js (creates the Library) and library_guard.js (finds / opens / checks it).
+// Package key + Library name, shared by fresh_library.js (creates the Library), library_guard.js (finds / opens / checks it) and image_ledger.js
+// (links a re-run to the history of the earlier run of the same package).
 //
-// Every package (one set of prompts) gets ONE Library in Flow, named  run-<12 digits time>-<package key>.  The key is what finds it again:
-//   1. FLOW_PACKAGE_KEY, when a workflow or runner sets it
-//   2. else 8 hex characters = SHA-256 of the package's prompts file (FLOW_PACKAGE_FILE, else prompts/shorts_flow.json), worked out ONCE per
+// Every package (one set of prompts) gets ONE Library in Flow, named  run-<12 digits time>-<package key>.  The key is what finds it again.
+// Nobody has to give it: it is worked out in this order, the first that exists wins:
+//   1. FLOW_PACKAGE_KEY, when a workflow or runner sets it (optional override)
+//   LONG LANDSCAPE JOB (recognised by LONG_DRIVE_SUB / LONG_BUDGET_MIN / LONG_ROUNDS / LONG_PROMPTS, which only its steps set):
+//   2. the package id of jobs/long_package.json = LONG_DRIVE_SUB "long-<id>" (the workflow already makes it: the hash of the package
+//      without its image_mode key, so cloud <-> laptop and "Re-run" keep the same key)
+//   3. else the marker flow-batch/long_images.vid (drive_restore.js writes the same package id there at the start of every Flow job)
+//   4. else 8 hex characters = SHA-256 of the prepared prompts file long/long_flow.json (LONG_PROMPTS)
+//   SHORTS (everything else):
+//   5. 8 hex characters = SHA-256 of the package's prompts file (FLOW_PACKAGE_FILE, else prompts/shorts_flow.json), worked out ONCE per
 //      GitHub run and kept in long_debug/package_key.json, so every batch and pass 2 of the run use the same key even when the file changes
-//   3. else the last 5 digits of GITHUB_RUN_ID (then the Library is shared by the batches / passes / re-runs of one GitHub run only)
+//   6. last resort: the last 5 digits of GITHUB_RUN_ID (then the Library is shared by the batches / passes / re-runs of one GitHub run only;
+//      a NEW run of the same package finds nothing). The Library guard prints a warning when this happens.
 // So a run that was cancelled and is started again with the SAME package finds its Library in the sidebar by the key and opens it, instead of
-// creating a second one; a NEW package has different prompts, so a different key, and always gets a new Library.
+// creating a second one; a NEW package has different content, so a different key, and always gets a new Library.
 // info() = { key, source: "package" | "github-run", from: where the key came from }
 "use strict";
 const fs = require("fs");
@@ -16,6 +25,24 @@ const crypto = require("crypto");
 const clean = (s) => String(s || "").toLowerCase().replace(/[^0-9a-z]/g, "");
 const CACHE_FILE = path.join(__dirname, "long_debug", "package_key.json");
 let memo = null;
+
+const isLongJob = () => !!(process.env.LONG_DRIVE_SUB || process.env.LONG_BUDGET_MIN || process.env.LONG_ROUNDS || process.env.LONG_PROMPTS);
+
+function fromLongJob() {
+  const sub = /^long-([0-9a-z]{6,})$/i.exec(String(process.env.LONG_DRIVE_SUB || "").trim());
+  if (sub) return { key: clean(sub[1]).slice(0, 12), source: "package", from: "package id (LONG_DRIVE_SUB " + sub[0] + ")" };
+  try {
+    const dir = path.resolve(__dirname, process.env.LONG_CACHE || "long_images");
+    const v = clean(fs.readFileSync(dir + ".vid", "utf8"));
+    if (v.length >= 6) return { key: v.slice(0, 12), source: "package", from: "package id (marker " + path.basename(dir) + ".vid)" };
+  } catch (e) {}
+  try {
+    const f = process.env.LONG_PROMPTS || "long/long_flow.json";
+    const key = crypto.createHash("sha256").update(fs.readFileSync(path.resolve(__dirname, f))).digest("hex").slice(0, 8);
+    return { key, source: "package", from: "prompts file " + f };
+  } catch (e) {}
+  return null;
+}
 
 function fromFile() {
   const run = String(process.env.GITHUB_RUN_ID || "local");
@@ -39,8 +66,13 @@ function info() {
   if (memo) return memo;
   const k = clean(process.env.FLOW_PACKAGE_KEY).slice(0, 12);
   if (k) return (memo = { key: k, source: "package", from: "FLOW_PACKAGE_KEY" });
-  const f = fromFile();
-  if (f) return (memo = f);
+  if (isLongJob()) {
+    const l = fromLongJob();
+    if (l) return (memo = l);
+  } else {
+    const f = fromFile();
+    if (f) return (memo = f);
+  }
   return (memo = { key: clean(String(process.env.GITHUB_RUN_ID || "local").slice(-5)) || "local", source: "github-run", from: "GITHUB_RUN_ID" });
 }
 const key = () => info().key;
