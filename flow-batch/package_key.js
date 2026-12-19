@@ -5,7 +5,8 @@
 // Nobody has to give it: it is worked out in this order, the first that exists wins:
 //   1. FLOW_PACKAGE_KEY, when a workflow or runner sets it (optional override)
 //   LONG LANDSCAPE JOB (recognised by LONG_DRIVE_SUB / LONG_BUDGET_MIN / LONG_ROUNDS / LONG_PROMPTS, which only its steps set):
-//   2. the package id of jobs/long_package.json = LONG_DRIVE_SUB "long-<id>" (the workflow already makes it: the hash of the package
+//   2. the package id of jobs/long_package.json = LONG_DRIVE_SUB "long-<id>", first 8 characters like the shorts key so the Library name keeps its
+//      shape (the workflow already makes the id: the hash of the package
 //      without its image_mode key, so cloud <-> laptop and "Re-run" keep the same key)
 //   3. else the marker flow-batch/long_images.vid (drive_restore.js writes the same package id there at the start of every Flow job)
 //   4. else 8 hex characters = SHA-256 of the prepared prompts file long/long_flow.json (LONG_PROMPTS)
@@ -30,11 +31,11 @@ const isLongJob = () => !!(process.env.LONG_DRIVE_SUB || process.env.LONG_BUDGET
 
 function fromLongJob() {
   const sub = /^long-([0-9a-z]{6,})$/i.exec(String(process.env.LONG_DRIVE_SUB || "").trim());
-  if (sub) return { key: clean(sub[1]).slice(0, 12), source: "package", from: "package id (LONG_DRIVE_SUB " + sub[0] + ")" };
+  if (sub) return { key: clean(sub[1]).slice(0, 8), source: "package", from: "package id (LONG_DRIVE_SUB " + sub[0] + ")" };
   try {
     const dir = path.resolve(__dirname, process.env.LONG_CACHE || "long_images");
     const v = clean(fs.readFileSync(dir + ".vid", "utf8"));
-    if (v.length >= 6) return { key: v.slice(0, 12), source: "package", from: "package id (marker " + path.basename(dir) + ".vid)" };
+    if (v.length >= 6) return { key: v.slice(0, 8), source: "package", from: "package id (marker " + path.basename(dir) + ".vid)" };
   } catch (e) {}
   try {
     const f = process.env.LONG_PROMPTS || "long/long_flow.json";
