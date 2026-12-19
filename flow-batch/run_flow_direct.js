@@ -29,6 +29,8 @@
 //   - time budget FLOW_MAX_WAIT_MIN (set by run_long.js): no new prompt is started in the last 4 minutes
 //   - library guard (library_guard.js, 2026-12-19): before the settings and the first prompt, this run's own new Library (run-<time>-<runid>) must be in
 //     Flow's sidebar; when it is not, it is created now, and when that fails the batch stops with a loud error (FLOW_LIBRARY_GUARD=off to switch off)
+//   - cross-run link (image_ledger.js, 2026-12-19): a re-run of a cancelled package reuses the package's Library; pictures the earlier run made there
+//     but did not save are fetched again and saved BEFORE any prompt is sent (recoverFromEarlierRun), so nothing is paid for twice
 //
 // Env: PROMPTS_FILE, FLOW_COUNT (forced to 1), FLOW_MODEL, FLOW_ASPECT, FLOW_SCENE_IDS, LONG_CACHE, FLOW_MAX_WAIT_MIN, FLOW_DELAY_MIN / FLOW_DELAY_MAX (s),
 // FLOW_DELAY_BROWSE_MIN (s, default 60), FLOW_PROMPT_WAIT_SECONDS (default 180), FLOW_MIN_WIDTH (default 600), FLOW_BLOCK_RETRIES, FLOW_TYPE_MODE.
@@ -90,6 +92,18 @@ const EVID = { mode: "direct", console: [], pageErrors: [], results: [] };
 function redact(s) { return String(s || "").replace(/[A-Za-z0-9_-]{40,}/g, "[redacted]").slice(0, 300); }
 function safeUrl(u) { try { const x = new URL(u); return x.host + x.pathname; } catch (e) { return redact(u); } }
 function normUrl(u) { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return String(u).split("?")[0]; } }
+// The address of a picture as the ledger keeps it (so an earlier run's picture can be fetched again): without the fragment and without
+// signature / token / key / auth parameters; blob: and data: pictures cannot be fetched again and give "".
+function keepSrc(u) {
+  const s = String(u || "");
+  if (!s || /^(blob|data):/.test(s)) return "";
+  try {
+    const x = new URL(s);
+    x.hash = "";
+    for (const k of [...x.searchParams.keys()]) if (/sig|token|key|auth|cookie|credential|expires/i.test(k)) x.searchParams.delete(k);
+    return x.toString().slice(0, 700);
+  } catch (e) { return ""; }
+}
 function sha(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
 function pad(n, w) { return String(n).padStart(w, "0"); }
 
@@ -629,7 +643,7 @@ async function main() {
         if (GRID_KNOWN.has(key)) continue;
         GRID_KNOWN.add(key);
         (GRID[idx] = GRID[idx] || []).push({ src: x.src, w: x.w, h: x.h });
-        ledger.grid(SCN(idx), { prompt_no: idx + 1, attempt: state[idx].attempts, grid_index: x.k, w: x.w, h: x.h, url: safeUrl(x.src) });
+        ledger.grid(SCN(idx), { prompt_no: idx + 1, attempt: state[idx].attempts, grid_index: x.k, w: x.w, h: x.h, url: safeUrl(x.src), src: keepSrc(x.src) });
       }
     } catch (e) {} finally { gridBusy = false; }
   }
@@ -745,16 +759,64 @@ async function main() {
         try { await recoverPrompt(i); } catch (e) {}
       }
       ledger.reconcile(planNow());
+      ledger.pushHistory();
     } catch (e) { console.log("::warning::image ledger (final sweep): " + String(e && e.message).slice(0, 120)); }
   }
   const __ctxClose = context.close.bind(context);
   context.close = async (...a) => { await finalSweep(); return __ctxClose(...a); };
   // the batch stopped early (an error was thrown): the ledger still says what happened to every scene
-  process.once("exit", () => { if (!reconciled) { reconciled = true; try { ledger.reconcile(planNow(), { early: true }); } catch (e) {} } });
+  process.once("exit", () => { if (!reconciled) { reconciled = true; try { ledger.reconcile(planNow(), { early: true }); ledger.pushHistory(); } catch (e) {} } });
+
+  // ---- CROSS-RUN LINK (2026-12-19) ----
+  // A run that was cancelled and is started again with the SAME package finds its Library again (library_guard.js). The pictures the earlier run
+  // made in it but never saved (the prompt was cut off by the cancel, or it timed out / failed / was rejected) are fetched again from their
+  // recorded addresses and saved BEFORE any prompt is sent, so nothing is generated twice. Only used when the prompt text is unchanged
+  // (same prompt id). When a picture cannot be fetched any more, the prompt is simply sent again as usual.
+  ledger.restoreHistory();
+  const PRIOR = ledger.prior();
+  async function recoverFromEarlierRun(i) {
+    const p = PRIOR.get(SCN(i));
+    if (!p || files[i]) return false;
+    const myId = ledger.sha8(Buffer.from(String(prompts[i] || "")));
+    if (p.prompt_id !== myId) {
+      ledger.recovery(SCN(i), { prompt_no: i + 1, ok: false, how: "earlier run", from_run: p.run, why: "the prompt text changed since (id " + p.prompt_id + " -> " + myId + ")" });
+      console.log("Image ledger: scene " + pad(SCN(i), 3) + " - the earlier run's pictures are not used, the prompt text changed");
+      return false;
+    }
+    const c = { idx: i, cands: [], first: Date.now() };
+    for (const g of p.pics.slice().sort((a, b) => b.w - a.w).slice(0, 4)) {
+      for (const u of [g.src].concat(upsizeUrls(g.src))) {
+        const buf = await fetchImg(u);
+        if (!buf || buf.length < 30000) continue;
+        const ext = imgType(buf);
+        if (!ext) continue;
+        c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(u), via: "earlier-run" });
+      }
+    }
+    if (!c.cands.length) {
+      ledger.recovery(SCN(i), { prompt_no: i + 1, ok: false, how: "earlier run", from_run: p.run, from_attempt: p.attempt, earlier_result: p.result, why: "the pictures of the earlier run could not be fetched again" });
+      console.log("Image ledger: scene " + pad(SCN(i), 3) + " - the earlier run's pictures could not be fetched again, the prompt will be sent");
+      return false;
+    }
+    const r = finalizePrompt(i, c);
+    ledger.recovery(SCN(i), { prompt_no: i + 1, ok: r === "saved", how: "saved from an earlier run's picture", result: r, tried: c.cands.length, from_run: p.run, from_attempt: p.attempt, earlier_result: p.result });
+    if (r === "saved") { state[i].state = "GENERATION_COMPLETED"; state[i].ui_status = "recovered (earlier run)"; }
+    return r === "saved";
+  }
+  if (PRIOR.size) {
+    console.log("Image ledger: " + PRIOR.size + " scene(s) of this package have pictures from an earlier run that were never saved - fetching them again before any prompt is sent");
+    for (let i = 0; i < prompts.length; i++) {
+      if (files[i] || (SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i])) || !PRIOR.has(SCN(i))) continue;
+      try {
+        if (await recoverFromEarlierRun(i)) console.log("Image ledger: scene " + pad(SCN(i), 3) + " - recovered from the earlier run, no new image is paid for (" + files[i] + ")");
+      } catch (e) { console.log("::warning::image ledger (earlier run): " + String(e && e.message).slice(0, 120)); }
+    }
+  }
 
   // ---- main loop: one prompt at a time ----
   for (let i = 0; i < prompts.length && !blocked; i++) {
     if (timeLeft() < 4 * 60000) { console.log("::warning::Time budget used up - the remaining scenes are left for the next batch / round"); break; }
+    if (files[i]) { console.log("Prompt " + (i + 1) + ": already recovered from an earlier run - skipped"); continue; }
     if (SCENE_IDS.length && haveScene(SCENE_IDS[i])) { console.log("Prompt " + (i + 1) + ": scene " + pad(SCENE_IDS[i], 3) + " already exists - skipped"); continue; }
     let r = await attemptPrompt(i);
     if (r === "blocked") r = await recoverFromBlock(i);
@@ -766,6 +828,7 @@ async function main() {
       if (r === "blocked") r = await recoverFromBlock(i);
       if (r === "blocked") { blocked = true; break; }
     }
+    ledger.pushHistory(); // backup of the history to Google Drive after every prompt (best effort, when RCLONE_CONF is set)
     if (i < prompts.length - 1) {
       const d = Math.round(rand(DELAY_MIN, DELAY_MAX) * 1000);
       console.log("Waiting " + Math.round(d / 1000) + " s before the next prompt" + (d >= BROWSE_MIN_S * 1000 && process.env.FLOW_PAUSE_BROWSE === "on" ? " (browsing 1-2 sites meanwhile)" : ""));
