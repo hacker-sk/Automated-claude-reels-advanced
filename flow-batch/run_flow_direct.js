@@ -31,6 +31,17 @@
 //     Flow's sidebar; when it is not, it is created now, and when that fails the batch stops with a loud error (FLOW_LIBRARY_GUARD=off to switch off)
 //   - cross-run link (image_ledger.js, 2026-12-19): a re-run of a cancelled package reuses the package's Library; pictures the earlier run made there
 //     but did not save are fetched again and saved BEFORE any prompt is sent (recoverFromEarlierRun), so nothing is paid for twice
+//   - SHORTS FIXES (2026-12-19, second round):
+//       * ANY SHAPE (Hindi shorts only, FLOW_ACCEPT_ANY_SHAPE=on|off to force): a picture Flow made for a prompt is ALWAYS kept as that prompt's scene,
+//         whatever its shape or size. Order of preference: right shape + wide enough > right shape but small (a thumbnail, when no bigger copy can be
+//         fetched) > another shape. A picture of another shape is only taken when this package's own Library is open (nothing else is on the page)
+//         and the picture does not belong to another prompt (address / hash seen for another prompt). The video step centres it (render_hindi_flow.py).
+//       * bigger copies: a second version of the same picture that arrives while the prompt waits is kept (before, the same address was dropped), and
+//         a small picture is asked again in bigger sizes (upgradeSmall)
+//       * the page-watch timer is stopped at the end of every batch (the shared Camoufox host runs every batch in ONE process: old timers used to
+//         log the next batch's pictures under the old batch's last scene)
+//       * a batch that crashes still writes its ledger verdict (the host replaces process.exit, so the on-exit hook never ran there)
+//       * every picture seen on the page is hashed; a re-run finds its earlier pictures by that hash on the reopened Library page (no stored address needed)
 //
 // Env: PROMPTS_FILE, FLOW_COUNT (forced to 1), FLOW_MODEL, FLOW_ASPECT, FLOW_SCENE_IDS, LONG_CACHE, FLOW_MAX_WAIT_MIN, FLOW_DELAY_MIN / FLOW_DELAY_MAX (s),
 // FLOW_DELAY_BROWSE_MIN (s, default 60), FLOW_PROMPT_WAIT_SECONDS (default 180), FLOW_MIN_WIDTH (default 600), FLOW_BLOCK_RETRIES, FLOW_TYPE_MODE.
@@ -73,6 +84,18 @@ const BLOCK_RETRIES = (() => { const n = parseInt(process.env.FLOW_BLOCK_RETRIES
 const timeLeft = () => SCRIPT_START + BUDGET_MS - Date.now();
 const blockWaitSec = (n) => { const r = n <= 2 ? [2, 3] : [5, 7]; return Math.max(1, Math.round((r[0] + Math.random() * (r[1] - r[0])) * 60 * num(process.env.FLOW_BLOCK_WAIT_SCALE, 1))); }; // FLOW_BLOCK_WAIT_SCALE only for tests
 
+// The long landscape job (same test as package_key.js) must keep its strict shape; the Hindi shorts keep every picture Flow made.
+const LONG_JOB = !!(process.env.LONG_DRIVE_SUB || process.env.LONG_BUDGET_MIN || process.env.LONG_ROUNDS || process.env.LONG_PROMPTS);
+const ANY_SHAPE = (() => {
+  const v = String(process.env.FLOW_ACCEPT_ANY_SHAPE || "").trim().toLowerCase();
+  if (v === "on" || v === "1" || v === "true") return true;
+  if (v === "off" || v === "0" || v === "false") return false;
+  return !LONG_JOB && !!(process.env.SHORTS_CHUNK || process.env.SHORTS_DRIVE_SUB);
+})();
+const SHAPE_MIN_SIDE = 200;   // a picture of another shape must be at least this many px on both sides to count as a Flow picture
+let LIB_SCOPED = false;       // true when the package's own Library is open (library guard): then nothing else is on the page
+let __failSweep = null;      // set by main(): writes the ledger verdict when the batch crashes
+
 const WANT = Object.assign({ agent: "off", model: "Nano Banana Lite", aspect: "portrait", count: 1 }, cfg.flowSettings || {});
 if ((process.env.FLOW_MODEL || "").trim()) WANT.model = process.env.FLOW_MODEL.trim();
 if ((process.env.FLOW_ASPECT || "").trim()) WANT.aspect = process.env.FLOW_ASPECT.trim();
@@ -105,6 +128,7 @@ function keepSrc(u) {
   } catch (e) { return ""; }
 }
 function sha(buf) { return crypto.createHash("sha256").update(buf).digest("hex"); }
+function sha8(buf) { return sha(buf).slice(0, 8); }
 function pad(n, w) { return String(n).padStart(w, "0"); }
 
 function imgType(buf) {
@@ -185,7 +209,9 @@ function haveScene(n) {
 // ---- image capture (network responses of the Flow page) ----
 const SEEN_URLS = new Set();   // image urls the Flow page has loaded; only urls first seen while a prompt waits are candidates
 const CAND_LOG = [];           // debug/direct-images.json
-let cur = null;                // the prompt that is waiting: { idx, cands: [], first }
+const OWNER = new Map();       // picture address (without query) -> index of the prompt it was attributed to
+const SHA_OWNER = new Map();   // picture hash (8 hex) -> index of the prompt it was attributed to
+let cur = null;                // the prompt that is waiting: { idx, cands: [], first, norms, fulls }
 let FLOW = null;               // the Flow page (images of other tabs, e.g. the browsing tab, are ignored)
 
 function onResponse(r) {
@@ -197,16 +223,28 @@ function onResponse(r) {
       if (pg !== FLOW) return;
       const ct = String(r.headers()["content-type"] || "").toLowerCase();
       if (!/^image\/(png|jpe?g|webp)/.test(ct)) return;
-      const key = normUrl(r.url());
+      const full = r.url();
+      const key = normUrl(full);
       const known = SEEN_URLS.has(key);
       SEEN_URLS.add(key);
       const c = cur;
-      if (known || !c) return;
+      if (!c) return;
+      c.norms = c.norms || new Set();
+      c.fulls = c.fulls || new Set();
+      // The same address again while THIS prompt waits (another size of the same picture) is looked at too; before, it was dropped, so a bigger
+      // copy of a picture that first came as a thumbnail was never seen. Any other already-known address is still ignored.
+      if (known && !(c.norms.has(key) && !c.fulls.has(full))) return;
+      c.fulls.add(full);
       const buf = await r.body();
       if (buf.length < 30000) return;
       const ext = imgType(buf);
       if (!ext) return;
-      c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(r.url()), via: "network" });
+      if (known) {
+        const prev = c.cands.filter((x) => x.norm === key).reduce((m, x) => Math.max(m, x.buf.length), 0);
+        if (buf.length < prev * 1.15) return; // only a clearly bigger copy is worth keeping
+      }
+      c.norms.add(key);
+      c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(full), via: "network", src: full, norm: key });
       if (!c.first) c.first = Date.now();
     } catch (e) {}
   })();
@@ -220,9 +258,29 @@ const files = [];   // saved scene file name per prompt (downloads/final)
 const kept = [];    // manifest rows
 let rejectedCount = 0;
 
-function okImage(x) {
-  const wide = !MIN_WIDTH || !x.size || x.size.w >= MIN_WIDTH;
-  return matchesAspect(x.size, ASP) && wide && !HASHES.has(sha(x.buf));
+// ---- which captured pictures are usable (tiers) ----
+//   3 = the wanted shape and wide enough (the only kind the long video takes)
+//   2 = the wanted shape but small (a thumbnail)            - Hindi shorts only (ANY_SHAPE)
+//   1 = another shape (nothing else is on the page)         - Hindi shorts only, only with the package's own Library open
+//   0 = not usable: the same picture was already saved, or it belongs to another prompt, or it is tiny
+function shapeOk(x) { return matchesAspect(x.size, ASP); }
+function wideOk(x) { return !MIN_WIDTH || !x.size || x.size.w >= MIN_WIDTH; }
+function foreign(x, i) {
+  const o = x.norm ? OWNER.get(x.norm) : undefined;
+  if (o !== undefined && o !== i) return "belongs to prompt " + (o + 1);
+  const h = SHA_OWNER.get(sha8(x.buf));
+  if (h !== undefined && h !== i) return "same picture as prompt " + (h + 1);
+  return "";
+}
+function tierOf(x, i) {
+  if (HASHES.has(sha(x.buf))) return 0;
+  if (!ANY_SHAPE) return shapeOk(x) && wideOk(x) ? 3 : 0;
+  if (foreign(x, i)) return 0;
+  if (shapeOk(x) && wideOk(x)) return 3;
+  if (shapeOk(x)) return 2;
+  if (!LIB_SCOPED) return 0;
+  if (x.size && (x.size.w < SHAPE_MIN_SIDE || x.size.h < SHAPE_MIN_SIDE)) return 0;
+  return 1;
 }
 
 // Saves the best candidate of prompt i: downloads/final/scene_NN.<ext> and (with FLOW_SCENE_IDS) long_images/scene_NNN.<ext>.
@@ -230,20 +288,24 @@ function finalizePrompt(i, c) {
   if (!c || !c.cands.length) return "none";
   const rows = c.cands.map((x) => ({ prompt: i + 1, via: x.via, url: x.url, bytes: x.buf.length, width: x.size ? x.size.w : null, height: x.size ? x.size.h : null, ratio_ok: matchesAspect(x.size, ASP), chosen: false }));
   const good = [];
-  c.cands.forEach((x, k) => { if (okImage(x)) good.push({ x, k }); });
+  c.cands.forEach((x, k) => { const t = tierOf(x, i); if (t > 0) good.push({ x, k, t }); });
   if (!good.length) {
     fs.mkdirSync(REJECTED_DIR, { recursive: true });
     c.cands.forEach((x, k) => { rejectedCount += 1; try { fs.writeFileSync(path.join(REJECTED_DIR, "scene_" + pad(i + 1, 2) + "_" + (k + 1) + x.ext), x.buf); } catch (e) {} });
     CAND_LOG.push(...rows);
     return "rejected";
   }
-  good.sort((a, b) => b.x.buf.length - a.x.buf.length);
+  good.sort((a, b) => b.t - a.t || b.x.buf.length - a.x.buf.length);
   const best = good[0];
   rows[best.k].chosen = true;
+  rows[best.k].tier = best.t;
   const name = "scene_" + pad(i + 1, 2) + best.x.ext;
   fs.writeFileSync(path.join(FINAL_DIR, name), best.x.buf);
   HASHES.add(sha(best.x.buf));
+  if (best.x.norm) OWNER.set(best.x.norm, i);
+  SHA_OWNER.set(sha8(best.x.buf), i);
   files[i] = name;
+  if (best.t < 3) console.log("Prompt " + (i + 1) + ": no picture of the wanted shape and size came, so the picture Flow made for this prompt is used as it is (" + (best.x.size ? best.x.size.w + "x" + best.x.size.h : "size unknown") + ", " + (best.t === 2 ? "small" : "another shape") + ") - the video step centres it");
   const sceneNo = SCENE_IDS.length === prompts.length ? SCENE_IDS[i] : 0;
   if (sceneNo && !haveScene(sceneNo)) {
     try {
@@ -256,7 +318,7 @@ function finalizePrompt(i, c) {
       console.log("Scene " + pad(sceneNo, 3) + " saved to " + path.basename(CACHE) + " (" + Math.round(best.x.buf.length / 1024) + " KB" + (best.x.size ? ", " + best.x.size.w + "x" + best.x.size.h : "") + ", via " + best.x.via + ")");
     } catch (e) { console.log("::warning::could not save scene " + sceneNo + " into the cache: " + String(e && e.message).slice(0, 120)); }
   }
-  kept.push({ file: "final/" + name, scene: sceneNo || i + 1, via: best.x.via, bytes: best.x.buf.length, width: best.x.size ? best.x.size.w : null, height: best.x.size ? best.x.size.h : null });
+  kept.push({ file: "final/" + name, scene: sceneNo || i + 1, via: best.x.via, bytes: best.x.buf.length, width: best.x.size ? best.x.size.w : null, height: best.x.size ? best.x.size.h : null, tier: best.t });
   CAND_LOG.push(...rows);
   return "saved";
 }
@@ -268,7 +330,7 @@ async function main() {
   if (SCENE_IDS.length && SCENE_IDS.length !== prompts.length) { console.log("::warning::FLOW_SCENE_IDS has " + SCENE_IDS.length + " numbers for " + prompts.length + " prompts - images are saved to downloads/final only"); SCENE_IDS = []; }
   prompts.forEach(() => state.push({ state: "PROMPT_QUEUED", ui_status: "", attempts: 0 }));
   loadCacheHashes();
-  console.log("Direct mode (no extension). Prompts loaded:", prompts.length, "| budget:", Math.round(BUDGET_MS / 60000), "min | delay between images " + DELAY_MIN + "-" + DELAY_MAX + " s | type mode " + TYPE_MODE);
+  console.log("Direct mode (no extension). Prompts loaded:", prompts.length, "| budget:", Math.round(BUDGET_MS / 60000), "min | delay between images " + DELAY_MIN + "-" + DELAY_MAX + " s | type mode " + TYPE_MODE + " | any shape " + (ANY_SHAPE ? "ON (every picture Flow makes is kept)" : "off"));
   console.log("Wanted Flow settings:", JSON.stringify(WANT), "-> ratio", ASP.label, "| model check:", JSON.stringify(MODEL_CHECK));
   clearDir(FINAL_DIR);
   clearDir(REJECTED_DIR);
@@ -348,7 +410,8 @@ async function main() {
   }
 
   // Library guard (2026-12-19): this run's own new Library must be in the sidebar before anything is typed. See library_guard.js.
-  await require("./library_guard").ensureRunLibrary(flow, human);
+  const guardHow = await require("./library_guard").ensureRunLibrary(flow, human);
+  LIB_SCOPED = guardHow === "reused" || guardHow === "created"; // the package's own Library is open: only this package's pictures are on the page
 
   async function applySceneSettings() {
     await flow.bringToFront().catch(() => {});
@@ -472,14 +535,35 @@ async function main() {
   // Reads the gallery for images that were not on the page before the prompt was sent and adds them as candidates (via "page").
   async function readNewDomImages(c, domBefore) {
     const imgs = (await domImages()).filter((x) => !domBefore.has(normUrl(x.src)));
+    c.norms = c.norms || new Set();
     for (const x of imgs.slice(0, 4)) {
       const buf = await fetchImg(x.src);
       if (!buf || buf.length < 30000) continue;
       const ext = imgType(buf);
       if (!ext) continue;
-      c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(x.src), via: "page" });
+      c.norms.add(normUrl(x.src));
+      c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(x.src), via: "page", src: x.src, norm: normUrl(x.src) });
     }
     return c.cands.length;
+  }
+
+  // A small picture (a thumbnail) is asked again in bigger sizes; a bigger copy is added as one more candidate and wins by size. When no bigger copy
+  // can be fetched, the small one stays and is used as it is (tier 2) - a picture Flow made is never thrown away for being small.
+  async function upgradeSmall(c) {
+    if (!MIN_WIDTH || !c || !c.cands.length) return;
+    const small = c.cands.filter((x) => x.size && x.size.w < MIN_WIDTH && x.src && !/^(blob|data):/.test(x.src)).sort((a, b) => b.buf.length - a.buf.length).slice(0, 2);
+    for (const x of small) {
+      for (const u of upsizeUrls(x.src)) {
+        const buf = await fetchImg(u);
+        if (!buf || buf.length < x.buf.length * 1.3) continue;
+        const ext = imgType(buf);
+        const size = imageSize(buf);
+        if (!ext || !size || !x.size || size.w <= x.size.w) continue;
+        c.cands.push({ buf, ext, size, url: safeUrl(u), via: "upsized", src: u, norm: x.norm });
+        console.log("Bigger copy of a small picture fetched: " + x.size.w + "x" + x.size.h + " -> " + size.w + "x" + size.h);
+        break;
+      }
+    }
   }
 
   let blocked = false;
@@ -490,7 +574,7 @@ async function main() {
   async function attemptPrompt(i) {
     const st = state[i];
     st.attempts += 1;
-    cur = { idx: i, cands: [], first: 0 };
+    cur = { idx: i, cands: [], first: 0, norms: new Set(), fulls: new Set() };
     const pre = await bodyText();
     let blockBefore = countBlock(pre); // notices already on the page (an earlier failed tile) do not count as a new block
     const failBefore = (pre.match(FAIL_RE) || []).length;
@@ -545,6 +629,7 @@ async function main() {
     const c = cur;
     cur = null;
     if (c && c.cands.length) {
+      try { await upgradeSmall(c); } catch (e) { console.log("::warning::bigger copy not fetched: " + String(e && e.message).slice(0, 100)); }
       const r = finalizePrompt(i, c);
       st.state = "GENERATION_COMPLETED";
       st.ui_status = r;
@@ -607,6 +692,25 @@ async function main() {
     return "blocked";
   }
 
+  // Loads every picture of the Library page (the grid loads its pictures lazily while it is scrolled), then goes back to the top. What is on the
+  // page BEFORE the first prompt is old (an earlier run of this package): it must never be taken for the picture of a new prompt.
+  async function preloadPage() {
+    try {
+      let last = -1;
+      for (let k = 0; k < 14; k++) {
+        const n = (await domImages()).length;
+        if (n === last && k > 1) break;
+        last = n;
+        await flow.mouse.move(700 + rand(-40, 40), 520 + rand(-30, 30)).catch(() => {});
+        await flow.mouse.wheel(0, 900).catch(() => {});
+        await flow.waitForTimeout(700);
+      }
+      for (let k = 0; k < 14; k++) { await flow.mouse.wheel(0, -1500).catch(() => {}); await flow.waitForTimeout(200); }
+      await flow.waitForTimeout(800);
+    } catch (e) {}
+  }
+  await preloadPage();
+
   // The seed set of known image urls: what the page shows now is never a "new image" later.
   try { (await domImages()).forEach((x) => SEEN_URLS.add(normUrl(x.src))); } catch (e) {}
 
@@ -620,19 +724,27 @@ async function main() {
   const GRID_KNOWN = new Set();    // every picture address seen on the page so far (the ones there at the start are not new)
   let lastIdx = -1;
   let gridBusy = false;
+  let reconciled = false;
   try { (await domImages()).forEach((x) => GRID_KNOWN.add(normUrl(x.src))); } catch (e) {}
 
   // why a captured picture cannot be used (empty = usable); worked out BEFORE the picture is saved (a saved picture would be its own duplicate)
-  const rejectReason = (x) => {
+  const rejectReason = (x, i) => {
+    if (tierOf(x, i) > 0) return "";
     const why = [];
-    if (!matchesAspect(x.size, ASP)) why.push("shape " + (x.size ? x.size.w + "x" + x.size.h : "unknown") + " is not " + ASP.label);
-    if (MIN_WIDTH && x.size && x.size.w < MIN_WIDTH) why.push("too small " + x.size.w + " < " + MIN_WIDTH + " px wide");
     if (HASHES.has(sha(x.buf))) why.push("same picture was already saved");
-    return why.join("; ");
+    const f = ANY_SHAPE ? foreign(x, i) : "";
+    if (f) why.push(f);
+    if (!ANY_SHAPE || f === "") {
+      if (!shapeOk(x)) why.push("shape " + (x.size ? x.size.w + "x" + x.size.h : "unknown") + " is not " + ASP.label + (ANY_SHAPE && !LIB_SCOPED ? " (the package Library is not confirmed open)" : ""));
+      if (!wideOk(x) && !ANY_SHAPE) why.push("too small " + x.size.w + " < " + MIN_WIDTH + " px wide");
+    }
+    if (ANY_SHAPE && x.size && (x.size.w < SHAPE_MIN_SIDE || x.size.h < SHAPE_MIN_SIDE)) why.push("tiny " + x.size.w + "x" + x.size.h);
+    return why.join("; ") || "not usable";
   };
 
-  // every picture that shows up on the Flow page is recorded with the prompt that was active and its position in the page
+  // every picture that shows up on the Flow page is recorded with the prompt that was active, its position in the page and the hash of its bytes
   async function trackGrid() {
+    if (reconciled) return;
     const idx = cur ? cur.idx : lastIdx;
     if (idx < 0 || gridBusy) return;
     gridBusy = true;
@@ -643,11 +755,14 @@ async function main() {
         if (GRID_KNOWN.has(key)) continue;
         GRID_KNOWN.add(key);
         (GRID[idx] = GRID[idx] || []).push({ src: x.src, w: x.w, h: x.h });
-        ledger.grid(SCN(idx), { prompt_no: idx + 1, attempt: state[idx].attempts, grid_index: x.k, w: x.w, h: x.h, url: safeUrl(x.src), src: keepSrc(x.src) });
+        if (!OWNER.has(key)) OWNER.set(key, idx);
+        let h8 = "", nb = 0;
+        try { const b = await fetchImg(x.src); if (b && b.length > 1000) { h8 = sha8(b); nb = b.length; if (!SHA_OWNER.has(h8)) SHA_OWNER.set(h8, idx); } } catch (e) {}
+        ledger.grid(SCN(idx), { prompt_no: idx + 1, attempt: state[idx].attempts, grid_index: x.k, w: x.w, h: x.h, url: safeUrl(x.src), src: keepSrc(x.src), sha8: h8, bytes: nb });
       }
     } catch (e) {} finally { gridBusy = false; }
   }
-  const gridTimer = setInterval(() => { trackGrid(); }, 3000);
+  const gridTimer = setInterval(() => { if (reconciled) { clearInterval(gridTimer); return; } trackGrid(); }, 3000);
   if (gridTimer.unref) gridTimer.unref();
 
   // bigger copies of a thumbnail address (Google image links end in =w382-h512 or =s512; other links may carry w= / size=)
@@ -656,7 +771,7 @@ async function main() {
     const u = String(src || "");
     if (!u || /^(blob|data):/.test(u)) return out;
     const m = /=(?:[whs]\d+[^=\/?#]*)$/.exec(u);
-    if (m) { out.push(u.slice(0, m.index) + "=s0"); out.push(u.slice(0, m.index) + "=w2048"); }
+    if (m) { out.push(u.slice(0, m.index) + "=s0"); out.push(u.slice(0, m.index) + "=w2048"); out.push(u.slice(0, m.index) + "=s2048"); }
     if (/[?&](w|width|size|s)=\d+/i.test(u)) out.push(u.replace(/([?&])(w|width|size|s)=\d+/ig, "$1$2=2048"));
     return [...new Set(out)];
   }
@@ -666,7 +781,7 @@ async function main() {
     if (files[i]) return true;
     const grid = (GRID[i] || []).slice().sort((a, b) => b.w - a.w);
     if (!grid.length) return false;
-    const c = { idx: i, cands: [], first: Date.now() };
+    const c = { idx: i, cands: [], first: Date.now(), norms: new Set(), fulls: new Set() };
     for (const g of grid.slice(0, 4)) {
       for (const u of [g.src].concat(upsizeUrls(g.src))) {
         const buf = await fetchImg(u);
@@ -674,7 +789,7 @@ async function main() {
         const ext = imgType(buf);
         if (!ext) continue;
         const size = imageSize(buf);
-        c.cands.push({ buf, ext, size, url: safeUrl(u), via: u === g.src ? "page-recover" : "page-larger" });
+        c.cands.push({ buf, ext, size, url: safeUrl(u), via: u === g.src ? "page-recover" : "page-larger", src: u, norm: normUrl(g.src) });
         if (u !== g.src) ledger.recovery(SCN(i), { prompt_no: i + 1, ok: !!(size && size.w > g.w), how: "larger copy", url: safeUrl(u), from: g.w + "x" + g.h, to: size ? size.w + "x" + size.h : "unknown" });
       }
     }
@@ -689,7 +804,7 @@ async function main() {
   const __finalizeOrig = finalizePrompt;
   finalizePrompt = function (i, c) {
     const attemptNo = state[i] ? state[i].attempts : 0;
-    const pre = (c && c.cands ? c.cands : []).map((x, k) => ({ x, k, id: ledger.imageId(SCN(i), attemptNo, k + 1, x.buf), reason: rejectReason(x), rej: "rejected/scene_" + pad(i + 1, 2) + "_" + (k + 1) + x.ext }));
+    const pre = (c && c.cands ? c.cands : []).map((x, k) => ({ x, k, id: ledger.imageId(SCN(i), attemptNo, k + 1, x.buf), reason: rejectReason(x, i), tier: tierOf(x, i), rej: "rejected/scene_" + pad(i + 1, 2) + "_" + (k + 1) + x.ext }));
     const res = __finalizeOrig(i, c);
     try {
       let chosen = null;
@@ -701,15 +816,16 @@ async function main() {
         let cacheFile = "";
         if (sceneNo) { try { cacheFile = fs.readdirSync(CACHE).find((f) => f.indexOf("scene_" + pad(sceneNo, 3) + ".") === 0) || ""; } catch (e) {} }
         const id = chosen ? chosen.id : ledger.imageId(SCN(i), attemptNo, 0, sb);
-        ledger.saved(SCN(i), { id, prompt_no: i + 1, attempt: attemptNo, file: "final/" + files[i], cache: cacheFile ? path.basename(CACHE) + "/" + cacheFile : "", bytes: sb.length, w: chosen && chosen.x.size ? chosen.x.size.w : null, h: chosen && chosen.x.size ? chosen.x.size.h : null, sha8: ss, verified: sb.length > 0 && (!sceneNo || !!cacheFile) });
+        ledger.saved(SCN(i), { id, prompt_no: i + 1, attempt: attemptNo, file: "final/" + files[i], cache: cacheFile ? path.basename(CACHE) + "/" + cacheFile : "", bytes: sb.length, w: chosen && chosen.x.size ? chosen.x.size.w : null, h: chosen && chosen.x.size ? chosen.x.size.h : null, sha8: ss, tier: chosen ? chosen.tier : null, verified: sb.length > 0 && (!sceneNo || !!cacheFile) });
         const row = kept[kept.length - 1];
         if (row && row.file === "final/" + files[i]) row.id = id;
         if (sceneNo && !cacheFile) console.log("::warning::Image ledger: scene " + pad(sceneNo, 3) + " is in downloads/final but NOT in " + path.basename(CACHE) + " - the video step may not find it");
       }
       pre.forEach((p) => {
         const isChosen = chosen && p.id === chosen.id;
-        ledger.candidate(SCN(i), { id: p.id, prompt_no: i + 1, attempt: attemptNo, via: p.x.via, bytes: p.x.buf.length, w: p.x.size ? p.x.size.w : null, h: p.x.size ? p.x.size.h : null,
-          verdict: isChosen ? "chosen" : (res === "saved" && !p.reason ? "not chosen (another picture of the same prompt was larger)" : "rejected"), reason: p.reason,
+        ledger.candidate(SCN(i), { id: p.id, prompt_no: i + 1, attempt: attemptNo, via: p.x.via, bytes: p.x.buf.length, w: p.x.size ? p.x.size.w : null, h: p.x.size ? p.x.size.h : null, tier: p.tier,
+          verdict: isChosen ? "chosen" : (res === "saved" && !p.reason ? "not chosen (a better picture of the same prompt was taken)" : "rejected"), reason: p.reason,
+          note: isChosen && p.tier < 3 ? (p.tier === 2 ? "small picture kept: no bigger copy could be fetched" : "picture of another shape kept as it is") : "",
           file: isChosen ? "final/" + files[i] : (res === "rejected" ? p.rej : "") });
       });
     } catch (e) { console.log("::warning::image ledger (finalize): " + String(e && e.message).slice(0, 120)); }
@@ -745,35 +861,56 @@ async function main() {
     return r;
   };
 
-  // End of the batch (before the browser closes): one more look for pictures that were made but not saved, then the ledger verdict per scene
-  let reconciled = false;
+  // End of the batch (before the browser closes): one more look for pictures that were made but not saved, then the ledger verdict per scene.
+  // Also called when the batch crashes (see main().catch below), because the shared Camoufox host replaces process.exit and the on-exit hook never runs there.
   const planNow = () => prompts.map((p, i) => ({ scene: SCN(i), prompt_no: i + 1, file: files[i] || null, cached: !!(SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i])) }));
-  async function finalSweep() {
+  async function finalSweep(opt) {
     if (reconciled) return;
     reconciled = true;
+    clearInterval(gridTimer); // the shared host keeps this process alive for the next batch: this batch's timer must not run on
     try {
       lastIdx = Math.max(lastIdx, 0);
+      reconciled = false; // let the last look at the page run
       await trackGrid();
+      reconciled = true;
       for (let i = 0; i < prompts.length; i++) {
         if (files[i] || (SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i]))) continue;
         try { await recoverPrompt(i); } catch (e) {}
       }
-      ledger.reconcile(planNow());
-      ledger.pushHistory();
+      ledger.reconcile(planNow(), opt && opt.early ? { early: true } : undefined);
+      ledger.pushHistory(true);
     } catch (e) { console.log("::warning::image ledger (final sweep): " + String(e && e.message).slice(0, 120)); }
   }
+  __failSweep = () => finalSweep({ early: true });
   const __ctxClose = context.close.bind(context);
   context.close = async (...a) => { await finalSweep(); return __ctxClose(...a); };
-  // the batch stopped early (an error was thrown): the ledger still says what happened to every scene
-  process.once("exit", () => { if (!reconciled) { reconciled = true; try { ledger.reconcile(planNow(), { early: true }); ledger.pushHistory(); } catch (e) {} } });
+  // the batch stopped early in a plain Node process (an error was thrown): the ledger still says what happened to every scene
+  process.once("exit", () => { clearInterval(gridTimer); if (!reconciled) { reconciled = true; try { ledger.reconcile(planNow(), { early: true }); ledger.pushHistory(true); } catch (e) {} } });
 
   // ---- CROSS-RUN LINK (2026-12-19) ----
   // A run that was cancelled and is started again with the SAME package finds its Library again (library_guard.js). The pictures the earlier run
-  // made in it but never saved (the prompt was cut off by the cancel, or it timed out / failed / was rejected) are fetched again from their
-  // recorded addresses and saved BEFORE any prompt is sent, so nothing is generated twice. Only used when the prompt text is unchanged
-  // (same prompt id). When a picture cannot be fetched any more, the prompt is simply sent again as usual.
+  // made in it but never saved (the prompt was cut off by the cancel, or it timed out / failed / was rejected) are found again and saved BEFORE any
+  // prompt is sent, so nothing is generated twice. Only used when the prompt text is unchanged (same prompt id). Two ways to find a picture:
+  //   1. by HASH: every page picture of the earlier run was hashed (sha8 in the ledger); the reopened Library page is read now and its pictures are
+  //      hashed the same way - no stored address is needed (works even when Flow's addresses are signed or expire);
+  //   2. by the stored address (without signature / token), as before.
+  // When a picture cannot be found any more, the prompt is simply sent again as usual.
   ledger.restoreHistory();
   const PRIOR = ledger.prior();
+  let POOL = null;
+  async function pagePool() {
+    if (POOL) return POOL;
+    POOL = new Map();
+    try {
+      for (const x of (await domImages()).slice(0, 60)) {
+        const buf = await fetchImg(x.src);
+        if (!buf || buf.length < 30000) continue;
+        const h = sha8(buf);
+        if (!POOL.has(h)) POOL.set(h, { buf, src: x.src, w: x.w, h: x.h });
+      }
+    } catch (e) {}
+    return POOL;
+  }
   async function recoverFromEarlierRun(i) {
     const p = PRIOR.get(SCN(i));
     if (!p || files[i]) return false;
@@ -783,28 +920,39 @@ async function main() {
       console.log("Image ledger: scene " + pad(SCN(i), 3) + " - the earlier run's pictures are not used, the prompt text changed");
       return false;
     }
-    const c = { idx: i, cands: [], first: Date.now() };
+    const c = { idx: i, cands: [], first: Date.now(), norms: new Set(), fulls: new Set() };
+    const pool = await pagePool();
     for (const g of p.pics.slice().sort((a, b) => b.w - a.w).slice(0, 4)) {
-      for (const u of [g.src].concat(upsizeUrls(g.src))) {
+      const hit = g.sha8 ? pool.get(g.sha8) : null;
+      const tryUrls = [];
+      if (hit) {
+        const ext = imgType(hit.buf);
+        if (ext) c.cands.push({ buf: hit.buf, ext, size: imageSize(hit.buf), url: safeUrl(hit.src), via: "earlier-run-page", src: hit.src, norm: normUrl(hit.src) });
+        for (const u of upsizeUrls(hit.src)) tryUrls.push(u);
+      } else if (g.src) {
+        for (const u of [g.src].concat(upsizeUrls(g.src))) tryUrls.push(u);
+      }
+      for (const u of tryUrls) {
         const buf = await fetchImg(u);
         if (!buf || buf.length < 30000) continue;
         const ext = imgType(buf);
         if (!ext) continue;
-        c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(u), via: "earlier-run" });
+        c.cands.push({ buf, ext, size: imageSize(buf), url: safeUrl(u), via: "earlier-run", src: u, norm: normUrl(g.src || (hit && hit.src) || u) });
       }
     }
     if (!c.cands.length) {
-      ledger.recovery(SCN(i), { prompt_no: i + 1, ok: false, how: "earlier run", from_run: p.run, from_attempt: p.attempt, earlier_result: p.result, why: "the pictures of the earlier run could not be fetched again" });
-      console.log("Image ledger: scene " + pad(SCN(i), 3) + " - the earlier run's pictures could not be fetched again, the prompt will be sent");
+      ledger.recovery(SCN(i), { prompt_no: i + 1, ok: false, how: "earlier run", from_run: p.run, from_attempt: p.attempt, earlier_result: p.result, why: "the pictures of the earlier run could not be found again (by hash on the page, or by address)" });
+      console.log("Image ledger: scene " + pad(SCN(i), 3) + " - the earlier run's pictures could not be found again, the prompt will be sent");
       return false;
     }
+    try { await upgradeSmall(c); } catch (e) {}
     const r = finalizePrompt(i, c);
     ledger.recovery(SCN(i), { prompt_no: i + 1, ok: r === "saved", how: "saved from an earlier run's picture", result: r, tried: c.cands.length, from_run: p.run, from_attempt: p.attempt, earlier_result: p.result });
     if (r === "saved") { state[i].state = "GENERATION_COMPLETED"; state[i].ui_status = "recovered (earlier run)"; }
     return r === "saved";
   }
   if (PRIOR.size) {
-    console.log("Image ledger: " + PRIOR.size + " scene(s) of this package have pictures from an earlier run that were never saved - fetching them again before any prompt is sent");
+    console.log("Image ledger: " + PRIOR.size + " scene(s) of this package have pictures from an earlier run that were never saved - looking for them again before any prompt is sent");
     for (let i = 0; i < prompts.length; i++) {
       if (files[i] || (SCENE_IDS.length === prompts.length && haveScene(SCENE_IDS[i])) || !PRIOR.has(SCN(i))) continue;
       try {
@@ -855,8 +1003,10 @@ async function main() {
   process.exit(0);
 }
 
-main().catch((e) => {
+main().catch(async (e) => {
   console.error(e.message || e);
   try { EVID.error = redact(e && e.message); fs.writeFileSync(path.join(DEBUG_DIR, "flow-network.json"), JSON.stringify(EVID, null, 2)); fs.writeFileSync(path.join(DEBUG_DIR, "direct-images.json"), JSON.stringify(CAND_LOG, null, 2)); } catch (_) {}
+  // the ledger verdict of a crashed batch (in the shared Camoufox host the on-exit hook never runs); never longer than 60 s
+  try { if (__failSweep) await Promise.race([__failSweep(), new Promise((r) => setTimeout(r, 60000))]); } catch (_) {}
   process.exit(1);
 });
