@@ -25,7 +25,11 @@
 // and that has pictures on the page of the reused Library is NOT sent again first: those pictures are fetched again and saved (run_flow_direct.js,
 // recoverFromEarlierRun). The history is kept on the laptop (long_debug/) and, when RCLONE_CONF is set, copied to Google Drive
 // (<DRIVE_FOLDER or FlowBatch>/ledger-<package key>/run-<id>.jsonl) and restored from there at the start (restoreHistory / pushHistory).
-// The link only works when the package key comes from the package (FLOW_PACKAGE_KEY or the prompts file), not from the GitHub run number.
+// The link only works when the package key comes from the package (see package_key.js: automatic for the long landscape job and the shorts).
+// "Batch" = one load of run_flow_direct.js. The Camoufox host keeps this module loaded for every batch of a pass, so a new batch is recognised by
+// the first prompt (prompt number 1) and gets its own id (PROC): what an EARLIER batch of the same host saw counts as "earlier" for a retry.
+// The history is backed up to Drive at most every 20 s after a result (pushHistory) and always at the end of a batch (reconcile), so a crash or
+// a cancel loses at most the last few seconds.
 "use strict";
 const fs = require("fs");
 const os = require("os");
@@ -38,7 +42,8 @@ const JSONL = path.join(DIR, "image_ledger.jsonl");
 const MD = path.join(DIR, "image_ledger.md");
 const PRIOR_DIR = path.join(DIR, "prior_ledgers");
 const RUN = String(process.env.GITHUB_RUN_ID || "local");
-const PROC = RUN + "-" + process.pid + "-" + Date.now().toString(36); // this process; a re-run job of the same GitHub run is another process
+const newProc = () => RUN + "-" + process.pid + "-" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+let PROC = newProc(); // this batch (see the note above); a re-run job of the same GitHub run is another batch
 const DRIVE_FOLDER = (process.env.DRIVE_FOLDER || "FlowBatch").replace(/^\/+|\/+$/g, "");
 let PKG = "";
 let PKG_SOURCE = "";
@@ -55,9 +60,16 @@ function write(ev, data) {
 }
 
 const imageId = (scene, attempt, k, buf) => "S" + pad(scene, 3) + "-A" + attempt + "-C" + k + "-" + sha8(buf);
-const prompt = (scene, no, text) => write("prompt", { scene, prompt_no: no, prompt_id: sha8(Buffer.from(String(text || ""))), tag: tagOf(text), chars: String(text || "").length, head: String(text || "").replace(/\s+/g, " ").slice(0, 70) });
+const prompt = (scene, no, text) => {
+  if (no === 1) PROC = newProc(); // the first prompt of a batch: a new batch starts (the module stays loaded in the Camoufox host)
+  return write("prompt", { scene, prompt_no: no, prompt_id: sha8(Buffer.from(String(text || ""))), tag: tagOf(text), chars: String(text || "").length, head: String(text || "").replace(/\s+/g, " ").slice(0, 70) });
+};
 const attempt = (scene, no, n) => write("attempt", { scene, prompt_no: no, attempt: n });
-const result = (scene, no, n, res, extra) => write("result", Object.assign({ scene, prompt_no: no, attempt: n, result: res }, extra || {}));
+const result = (scene, no, n, res, extra) => {
+  const row = write("result", Object.assign({ scene, prompt_no: no, attempt: n, result: res }, extra || {}));
+  pushHistory(); // throttled: a crash or a cancel right after loses almost nothing
+  return row;
+};
 const candidate = (scene, d) => write("candidate", Object.assign({ scene }, d));
 const saved = (scene, d) => write("saved", Object.assign({ scene }, d));
 const grid = (scene, d) => write("grid", Object.assign({ scene }, d));
@@ -68,10 +80,13 @@ const event = (scene, name, d) => write(name, Object.assign({ scene }, d || {}))
 const canLink = () => !!PKG && PKG_SOURCE === "package";
 
 // Runs rclone against the Drive of the run (best effort, never throws, never prints the config).
+let rcloneBad = "";
 function rclone(args) {
+  if (rcloneBad) return { ok: false, why: rcloneBad };
   const conf = (process.env.RCLONE_CONF || "").trim();
   if (!conf) return { ok: false, why: "RCLONE_CONF is not set" };
-  if (spawnSync("rclone", ["version"], { stdio: "ignore" }).status !== 0) return { ok: false, why: "rclone not found" };
+  try { if (spawnSync("rclone", ["version"], { stdio: "ignore" }).status !== 0) { rcloneBad = "rclone not found"; return { ok: false, why: rcloneBad }; } }
+  catch (e) { rcloneBad = "rclone not found"; return { ok: false, why: rcloneBad }; }
   const cf = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "rclone-ledger-" + process.pid + ".conf");
   try {
     fs.writeFileSync(cf, conf, { mode: 0o600 });
@@ -90,15 +105,19 @@ function restoreHistory() {
   const r = rclone(["copy", driveDir(), PRIOR_DIR, "--ignore-existing"]);
   console.log("Image ledger: earlier history of package " + PKG + " from Google Drive: " + (r.ok ? "restored" : "not restored (" + r.why + ") - the laptop's own long_debug/ is still used"));
 }
-// Backup of this run's ledger to Drive (called after every prompt and at the end of the batch).
-function pushHistory() {
+// Backup of this run's ledger to Drive. Without force it runs at most every 20 s; reconcile (end of a batch) forces it.
+let lastPush = 0;
+let pushWarned = false;
+function pushHistory(force) {
   if (!canLink()) return;
+  if (!force && Date.now() - lastPush < 20000) return;
+  lastPush = Date.now();
   const r = rclone(["copyto", JSONL, driveDir() + "/run-" + RUN + ".jsonl"]);
-  if (!r.ok && !/not set/.test(r.why)) console.log("::warning::Image ledger: the history could not be copied to Google Drive (" + r.why + ")");
+  if (!r.ok && !/not set/.test(r.why) && !pushWarned) { pushWarned = true; console.log("::warning::Image ledger: the history could not be copied to Google Drive (" + r.why + ")"); }
 }
 
-// What the EARLIER runs of this package left behind, per scene. Only scenes with NO saved picture and whose last attempt gave nothing usable
-// (cut off by a cancel = no result, or timeout / failed / rejected / error) and that have pictures on the page are returned:
+// What the EARLIER batches and runs of this package left behind, per scene. Only scenes with NO saved picture and whose last attempt gave
+// nothing usable (cut off by a cancel = no result, or timeout / failed / rejected / error) and that have pictures on the page are returned:
 //   Map scene -> { prompt_id, run, attempt, result, pics: [{ src, w, h }] }
 function prior() {
   const out = new Map();
@@ -219,6 +238,7 @@ function reconcile(plan, opt) {
     fs.writeFileSync(MD, lines.join("\n") + "\n");
   } catch (e) {}
   lastReconcile = Date.now();
+  pushHistory(true); // end of a batch: the Drive copy is always brought up to date
   return { problems };
 }
 
