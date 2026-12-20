@@ -180,6 +180,11 @@ jobs:
             echo "::notice::No package given (not a package run), the make job makes the voice itself"
           fi
 
+      # Fail in seconds, before the ~90 minute Flow picture job: the make job rejects narration with Latin letters.
+      - name: Check the package (narration must be Devanagari)
+        if: steps.pkg.outputs.go == 'true'
+        run: python3 pipeline/check_package.py /tmp/package.json
+
       - uses: actions/setup-python@v5
         if: steps.pkg.outputs.go == 'true'
         with:

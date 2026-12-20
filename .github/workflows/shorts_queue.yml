@@ -67,6 +67,16 @@ jobs:
               continue
             fi
 
+            # Check the package before Flow starts: English words in the narration are written in Devanagari (word list), anything else
+            # that is invalid moves to jobs/failed/ so one bad package never blocks the rest and no Flow time is wasted.
+            if ! python3 pipeline/check_package.py --fix "$f"; then
+              echo "::error::$f failed the package check, moved to jobs/failed/"
+              mkdir -p jobs/failed
+              git mv "$f" "jobs/failed/$(basename "$f")"
+              started="${started:-}"
+              continue
+            fi
+
             now=$(date -u +%s)
             last=0
             if [ -f state/shorts_schedule.json ]; then last=$(jq -r '.last_epoch // 0' state/shorts_schedule.json); fi
