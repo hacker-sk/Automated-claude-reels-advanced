@@ -12,7 +12,9 @@
 //   4. else 8 hex characters = SHA-256 of the prepared prompts file long/long_flow.json (LONG_PROMPTS)
 //   SHORTS (everything else):
 //   5. 8 hex characters = SHA-256 of the package's prompts file (FLOW_PACKAGE_FILE, else prompts/shorts_flow.json), worked out ONCE per
-//      GitHub run and kept in long_debug/package_key.json, so every batch and pass 2 of the run use the same key even when the file changes
+//      GitHub run and kept in long_debug/package_key.json, so every batch and pass 2 of the run use the same key even when the file changes.
+//      (2026-12-19: the kept key is only used inside a real GitHub run. Without GITHUB_RUN_ID - a run on the laptop - the file is hashed every
+//      time, so a NEW package can never get the key of an older one from a stale cache file.)
 //   6. last resort: the last 5 digits of GITHUB_RUN_ID (then the Library is shared by the batches / passes / re-runs of one GitHub run only;
 //      a NEW run of the same package finds nothing). The Library guard prints a warning when this happens.
 // So a run that was cancelled and is started again with the SAME package finds its Library in the sidebar by the key and opens it, instead of
@@ -46,17 +48,19 @@ function fromLongJob() {
 }
 
 function fromFile() {
-  const run = String(process.env.GITHUB_RUN_ID || "local");
-  try {
-    const c = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
-    if (c && c.run === run && clean(c.key)) return { key: clean(c.key), source: "package", from: "prompts file " + c.file };
-  } catch (e) {}
+  const run = String(process.env.GITHUB_RUN_ID || "");
+  if (run) {
+    try {
+      const c = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
+      if (c && c.run === run && clean(c.key)) return { key: clean(c.key), source: "package", from: "prompts file " + c.file };
+    } catch (e) {}
+  }
   const files = [process.env.FLOW_PACKAGE_FILE, "prompts/shorts_flow.json"].filter(Boolean);
   for (const f of files) {
     try {
       const buf = fs.readFileSync(path.resolve(__dirname, f));
       const key = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
-      try { fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify({ run, key, file: f, saved: new Date().toISOString() })); } catch (e) {}
+      if (run) { try { fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true }); fs.writeFileSync(CACHE_FILE, JSON.stringify({ run, key, file: f, saved: new Date().toISOString() })); } catch (e) {} }
       return { key, source: "package", from: "prompts file " + f };
     } catch (e) {}
   }
