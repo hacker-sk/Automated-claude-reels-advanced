@@ -5,7 +5,7 @@ BUFFER_YOUTUBE_CHANNEL_ID, BUFFER_INSTAGRAM_CHANNEL_ID and (optional) BUFFER_FAC
 The token is never logged: every message that leaves this module is passed through redact().
 
 Posting time: now + 60 seconds, unless the package (env PACKAGE) carries "publish_at" (ISO time, UTC) that is still in the future.
-The Shorts Queue workflow (.github/workflows/shorts_queue.yml) sets it so the queued videos go out one every 4 hours.
+Use it to schedule a video for later instead of posting it right away.
 
 Thumbnail: Buffer's API rejects a custom thumbnail image on a video (thumbnailUrl), so the renderer puts the thumbnail at the very end of the
 video (pipeline/thumb_frame.py) and publish() takes the position of that frame in milliseconds. It is sent as the video asset's

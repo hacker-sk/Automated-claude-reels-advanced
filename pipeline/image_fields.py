@@ -3,14 +3,13 @@
 
 A package scene describes its picture with FIELDS (pipeline/package.py): framing, characters, action, setting, light, mood, style and an
 optional negative. Every image model gets those fields in the form it takes:
-  - a model that takes PLAIN TEXT (FLUX.2 [klein] 4B on Cloudflare, FLUX.1 schnell, FLUX.1 dev, FLUX 3 Image Klein) gets ONE text: the fields
+  - a model that takes PLAIN TEXT (FLUX.2 [klein] 4B on Cloudflare, FLUX.1 schnell) gets ONE text: the fields
     merged in FIELD_ORDER, one sentence each. FLUX.2 klein weighs what comes first most, so the picture (framing, who is in it, what they do)
     comes first and the art style sentence comes last. The negative, refs, ref_note, kind, label, take and aka fields are never part of that text;
-  - a model that takes SEVERAL FIELDS (Qwen-Image: prompt + negative_prompt) gets the merged text and the other fields as their own
-    request fields (the package negative is added in front of the provider's default negative prompt).
+  - a model that takes SEVERAL FIELDS would get the merged text and the other fields as their own request fields (none is used any more).
 
 PROMPT LENGTH (v2): a package scene may be as long as the picture needs, up to CF_PROMPT_MAX = 3500 characters of merged text (pipeline/package.py
-stops the run above that). Qwen-Image gets the whole text. Cloudflare FLUX.2 klein takes at most CF_SEND_MAX = 2000, so the text is TRIMMED just
+stops the run above that). Cloudflare FLUX.2 klein takes at most CF_SEND_MAX = 2000, so the text is TRIMMED just
 before it is sent there (trim_text): the mood goes first, then the setting and the light are shortened sentence by sentence and clause by clause;
 framing, characters, action and the art style sentence are kept. Only if even that is not enough, the head of the text is cut at a sentence end
 and the style sentence is put back at the end. The authored package is never changed.
@@ -59,7 +58,6 @@ How it is wired, without changing the big renderer file:
   - install(rh) replaces the 'cloudflare' provider with one that calls the model in CF_IMAGE_MODEL (default FLUX.2 [klein] 4B,
     @cf/black-forest-labs/flux-2-klein-4b). The FLUX.2 models take multipart form data (prompt, width, height, input images; the 4 steps are
     fixed), the older flux-1-schnell takes JSON (prompt, steps). The account rotation and the daily-limit handling are the same as before;
-  - install(rh) also wraps pipeline/nvidia_image._shapes so Qwen-Image gets the package negative as its own negative_prompt field.
 The reference sheets are read from the PACKAGE environment variable (the package JSON the workflow exports).
 
 DEBUG FILES (for the next round of improving prompts and instructions): every finished picture is saved under work/debug and the workflow
@@ -117,9 +115,7 @@ DEFAULT_TAKE = {
 # How each image model takes its input. 'text': one merged prompt text. 'fields': the merged prompt plus the listed package fields,
 # each sent under the request field name on the right.
 MODEL_INPUT = {
-    'qwen-image': {'mode': 'fields', 'send': {'negative': 'negative_prompt'}},
     'flux-1-dev': {'mode': 'text'},
-    'flux-3-image-klein': {'mode': 'text'},
     '@cf/black-forest-labs/flux-2-klein-4b': {'mode': 'text'},
     '@cf/black-forest-labs/flux-2-klein-9b': {'mode': 'text'},
     '@cf/black-forest-labs/flux-1-schnell': {'mode': 'text'},
@@ -842,7 +838,7 @@ def cloudflare_provider(rh):
 
 # ----------------------------------------------------------------------------- install
 def install(rh):
-    """Wires the fields into the renderer module rh (render_hindi). Call it after nvidia_image.install(rh)."""
+    """Wires the fields into the renderer module rh (render_hindi). Call it from run_hindi.py."""
     rh.PROVIDERS['cloudflare'] = cloudflare_provider(rh)
     state = {'fields': []}
     orig_make = rh.make_images
@@ -909,25 +905,6 @@ def install(rh):
     rh.generate_image = generate_image
     patched = 'Cloudflare ' + cf_model().split('/')[-1] + ' (text trimmed to ' + str(cf_prompt_max()) + ' characters when longer, up to ' + \
         str(ref_cap()) + ' reference images chosen by what the scene needs, with a built note)'
-    try:
-        from pipeline import nvidia_image as nv
-        orig_shapes = nv._shapes
-
-        def shapes(model, prompt, *a, **kw):
-            bodies = orig_shapes(model, prompt, *a, **kw)
-            extra = model_input(model, prompt)
-            for dst, val in extra.items():
-                if dst == 'prompt':
-                    continue
-                for b in bodies:
-                    if dst in b:
-                        b[dst] = val + ', ' + str(b[dst])
-            return bodies
-
-        nv._shapes = shapes
-        patched += ', NVIDIA Qwen-Image negative field'
-    except Exception as e:  # noqa
-        log('NVIDIA field mapping not installed: ' + str(e)[:150])
     try:
         from pipeline import ref_binding
         ref_binding.install(sys.modules[__name__])

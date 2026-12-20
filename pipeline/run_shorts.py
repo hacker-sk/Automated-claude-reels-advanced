@@ -10,25 +10,22 @@ Inputs (environment, set by .github/workflows/shorts.yml):
                         image_prompt, see pipeline/package.py); skips topic, script and image-prompt steps. Its image prompts are
                         complete on their own (style wording and recurring characters included), so no preset style is used for it.
                         It can also carry voice_style (delivery style of this script), random_bg (true = random artwork background,
-                        default plain black), bgm (true = background music, default none) and thumbnail_prompt (portrait thumbnail,
-                        see pipeline/thumb_prompt.py)
+                        default plain black), bgm (true = background music, default none)
   SCRIPT_MODE           auto | truth | story   (scheduled runs only)
   ART_STYLE             scheduled, idea and script runs only (not used for a package):
                         random (default) | indian_storybook | sketchbook_doodle | whimsical_indian | editorial_pencil |
                         stickman_sepia | village_storybook
   IMAGE_PROVIDER_ORDER  optional, copied to HINDI_IMAGE_ORDER for the renderer
   MUSIC_VOLUME          optional, level of the background song (default 0.14, see music_picker.py)
-  THUMB_DIR             optional, folder with the thumbnail image the flow job made (artifact flow-thumb). The renderer (pipeline/thumb_frame.py,
+  THUMB_DIR             optional, folder with a thumbnail image. The renderer (pipeline/thumb_frame.py,
                         installed by run_hindi.py) adds it as a 0.3 second silent last frame and writes its position to output/thumbnail.json;
                         that position is sent to Buffer as the thumbnail offset (metadata.thumbnailOffset) of the Instagram post
   RCLONE_CONF, DRIVE_FOLDER, DRIVE_VIDEO_FOLDER
                         optional: the finished video is put on Google Drive first (pipeline/drive_host.py) and its public link is the
                         first URL Buffer gets. The links the renderer made (temporary host) are only a fallback.
 
-Voice: Gemini prebuilt voice Iapetus. The voice payload below (pipeline/voice_patch.py voice_payload) is what Gemini TTS gets, in BOTH places where
-the voiceover is made (the prepare job through pipeline/flow_images.py, and the make job through the render job file). It holds the voice
-description plus the delivery style written for the script (package field voice_style; the default style when it has none). When prepare
-made the voice, the make job reuses it (and its word timing) instead of making it again.
+Voice: Gemini prebuilt voice. The voice payload below (pipeline/voice_patch.py voice_payload) is what Gemini TTS gets, through the render job
+file. It holds the voice description plus the delivery style written for the script (package field voice_style; the default style when it has none).
 Look and sound: pipeline/look_patch.py (installed by run_hindi.py) reads random_bg and bgm from the job file.
 """
 import json
@@ -45,7 +42,7 @@ from pipeline import buffer, drive_host, image_prompts, package, script, styles,
 
 OUT_DIR = os.environ.get('OUT_DIR', 'output')
 WORK_DIR = os.environ.get('WORK_DIR', 'work')
-RENDERER = os.environ.get('RENDER_SCRIPT', os.path.join(ROOT, 'render_hindi.py'))
+RENDERER = os.path.join(ROOT, 'render_hindi.py')
 RENDER_TIMEOUT = 80 * 60
 VOICE = voice_patch.voice_payload()     # default style; build_job() adds the style written for the script
 

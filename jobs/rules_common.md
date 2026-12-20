@@ -1,29 +1,22 @@
 # Rules for EVERY Hindi Shorts package (read first, every time)
 
-This file holds the rules that apply to every package, whatever makes the pictures: the story side, the shared look of the pictures, and how to write picture prompts for the PAID providers. Picture rules for the weak (open-weight and free) image models, with their render failure guards, live inside their own provider files (`rules_qwen_modal.md` and `rules_cloudflare.md`). What is different for each image provider is in that provider's own file (see the routing note in the `_instructions` key of `package.json`). There is no separate pictures file and no separate free-providers file.
+This file holds the rules that apply to every package: the story side, the shared look of the pictures, bgm, voice and how to write the scenes. The picture rules for the image model, with their render failure guards, live in `rules_cloudflare.md`. Images are made ONLY by Cloudflare Workers AI (FLUX.2 klein 4B), with the free providers pollinations and hfspace as last-resort fallbacks inside the renderer. See the routing note in the `_instructions` key of `package.json`.
 
-Never write into these files anything about one story, one run or one scene, and never a one-off request from chat (a custom length, scene count, style, mode, song or prompt) or a lesson with story names or scene numbers: those apply to that package only. Change a rule file only when the user asks to change the rules, and then write the rule in general words; the history is in git. Where the docstring at the top of `pipeline/package.py` or any other doc differs, these files win; the renderer logic is documented at the top of `pipeline/image_fields.py`, `pipeline/image_mode.py`, `pipeline/qwen_modal.py` and `pipeline/gemini_grid.py`. There are no progress or notes files in this repo, so do not look for or write any.
+Never write into these files anything about one story, one run or one scene, and never a one-off request from chat (a custom length, scene count, style, mode, song or prompt) or a lesson with story names or scene numbers: those apply to that package only. Change a rule file only when the user asks to change the rules, and then write the rule in general words; the history is in git. Where the docstring at the top of `pipeline/package.py` or any other doc differs, these files win; the renderer logic is documented at the top of `pipeline/image_fields.py`. There are no progress or notes files in this repo, so do not look for or write any.
 
-## PROVIDER CHOICE (ask first, there is NO default provider)
+## IMAGE PROVIDER
 
-No image provider is the default, and no provider setting is a default. The user decides both, in the very first command of the task (for example 'make the pending reel with the Gemini paid API, now mode').
-
-1. BEFORE reading a provider file or writing anything, look in the user's first command for the image provider: qwen, cloudflare (with the free providers), gemini_paid, flow (Flow Laptop) or flow_cloud (Flow Cloud). If it names one, use it and do not ask.
-2. If it names none, ask ONE short question first, asking which provider to use (list the five), and wait for the answer. Do no other work for the package before the answer: no reading of the provider file, no scene plan, no commit.
-3. The same question also asks for the one setting each provider needs when the first command did not give it: for qwen the mode (toon, quality, balanced or fast); for gemini_paid the gemini_mode (now or batch); for flow_cloud or the long landscape package whether the images are made in the cloud or on the laptop. A mode or setting that is already stored in a file (for example `mode` in `pipeline/qwen_settings.json`) is only what the last switch left there: it is never an answer.
-4. Never pick a provider or a setting yourself, never copy the image_mode of the package that is in `jobs/package.json` now or of an earlier reel, and never use what the code would fall back to when a key is missing. Every package always carries the image_mode the user chose.
-5. The answer holds for the whole task (also for every package of a batch). A new task asks again, unless its first command names the provider.
-6. Say in the reply which image_mode and settings the package has, that they came from the user, and which rule files you followed.
+Cloudflare is the only image provider (image_mode "cloudflare", FLUX.2 klein 4B; pollinations and hfspace are the built-in last-resort fallbacks). Do not ask which provider to use. Read `rules_cloudflare.md` for the picture rules and guards.
 
 ## READ FIRST
 
-`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. First settle the image provider (PROVIDER CHOICE above). Before writing a package, read this file and the ONE provider file of the package's image_mode once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
+`jobs/package.json` is rewritten for every new reel, so any story, scenes or prompts that sit below its `_instructions` key belong to an OLD reel. Before writing a package, read this file and `rules_cloudflare.md` once, from the first line to the last, and then follow every rule, limit and guideline in them exactly, one by one, every time. Never build a new package by copying or imitating how an earlier package, its prompts, its scene length or its style were written: the old story is no guide, and the rules are the only guide, together with what the user asks for in the current chat for this package.
 
 ## PACKAGE FIELDS
 
 Required: title, description, mood (motivational | emotional | neutral), scenes.
 
-Optional: hashtags, tags, hook (string or {line, focus}), art_style (label only: the name of the art style the package uses, see ONE ART STYLE), voice_style (always write it, see VOICE STYLE), random_bg, bgm, bgm_profile (always write it, see BGM SYSTEM), bgm_song, image_defaults, image_mode (always write it), and the settings keys of the provider (for example gemini_grid, gemini_ratio, gemini_size, gemini_mode for gemini_paid, or flow_cloud for flow_cloud; each provider file lists its own).
+Optional: hashtags, tags, hook (string or {line, focus}), art_style (label only: the name of the art style the package uses, see ONE ART STYLE), voice_style (always write it, see VOICE STYLE), random_bg, bgm, bgm_profile (always write it, see BGM SYSTEM), bgm_song, image_defaults and image_mode (write "cloudflare").
 
 Which keys a provider takes or refuses (reference_sheets, refs, ref_note, cf, cf_looks) is written in that provider's file. Any other key (for example _character_bible or _storyboard) is ignored by the renderer, so do not write one: there is no character bible; the look of a returning character, place or object is decided in chat while building the package and is written only inside the scene prompts. Keep the `_instructions` key at the top of every new package.
 
@@ -81,7 +74,7 @@ Every package uses exactly ONE art style, and there are no presets and no mood, 
 WHICH STYLE:
 
 1. When the user names one of the saved styles, use that one.
-2. When the user names no style, pick ONE of the saved styles at random for every package: by chance, not by the story's mood or genre and not always the first one. In a batch every package gets its own random pick, and two packages in a row do not get the same style while more than one style is saved. Say in the reply which style was picked and that it was a random pick.
+2. When the user names no style, pick ONE of the saved styles at random for every package: by chance, not by the story's mood or genre and not always the first one. Two packages in a row do not get the same style while more than one style is saved. Say in the reply which style was picked and that it was a random pick.
 3. When the user gives a new art style (a reference image or a written description) or tells you to write the prompts in a new art style, see USER-GIVEN ART STYLE below.
 
 SAVED ART STYLES (the list grows only when the user says to save a style; never delete or reword a saved style unless the user asks):
@@ -91,7 +84,7 @@ SAVED ART STYLES (the list grows only when the user says to save a style; never 
 
 A saved style describes only how the picture is rendered. It never names characters, figures, faces, bodies or any subject, so a picture of an animal, an object or a place does not get a person in it; the one allowed form is a clause about how people or animals are drawn that starts with 'wherever a person or animal appears'. It names no time of day and no light color: colors and light come from each scene's setting and light fields. Do not edit a saved sentence per story. (The word "square" in it is an open point for the Flow providers and for a gemini_ratio other than 1:1; see their files.)
 
-USER-GIVEN ART STYLE: when the user gives a new art style (a reference image or a written description) or tells you to write the prompts in a new art style, write that package's prompts, art_style label and image_defaults.style in the user's art style. This is for that one package only unless the user says to save it: never swap it into the code or into settings files, and never overwrite a saved style. When the user says to save it, add it to SAVED ART STYLES above as a new entry with a short name, its sentence written as rendering-only in the same form as the others (ending with 'picture filling the whole square frame'), in this file only; from then on it is one of the styles that can be named or picked at random. The next package without a named style picks at random from the saved styles. The guards of a weak provider's file (Qwen, Cloudflare and the free providers) still apply with a user-given or saved style; only the wording that would fight the style is dropped.
+USER-GIVEN ART STYLE: when the user gives a new art style (a reference image or a written description) or tells you to write the prompts in a new art style, write that package's prompts, art_style label and image_defaults.style in the user's art style. This is for that one package only unless the user says to save it: never swap it into the code or into settings files, and never overwrite a saved style. When the user says to save it, add it to SAVED ART STYLES above as a new entry with a short name, its sentence written as rendering-only in the same form as the others (ending with 'picture filling the whole square frame'), in this file only; from then on it is one of the styles that can be named or picked at random. The next package without a named style picks at random from the saved styles. The guards of `rules_cloudflare.md` still apply with a user-given or saved style; only the wording that would fight the style is dropped.
 
 ### INDIAN AUDIENCE (the user's standing choice)
 
@@ -107,47 +100,14 @@ LIGHT IS NOT FIXED: a golden-hour sun with an amber sky and a gold rim is one po
 
 Write only what is visible, in positive words. Soften only what is really graphic; show a hard beat by what is left behind. No real people, brands, nudity or gore.
 
-### NO TEXT IN THE PICTURE (Qwen, Cloudflare and the free providers only)
+### NO TEXT IN THE PICTURE
 
-This rule is for the weak providers only (image_mode "qwen" and "cloudflare", with the free providers pollinations and hfspace). The Gemini paid API, Flow Laptop and Flow Cloud have no such rule. For the weak providers: the models draw writing very well, so a signboard, banner, book page, phone screen or letter WOULD show text: write such an object only as 'a signboard with simple scribbled lines' and never ask for words, letters, numbers or logos (the renderer adds the captions). The guard about words that imply writing is in the provider file.
-
-## PICTURES FOR THE PAID PROVIDERS (Gemini paid API, Flow Laptop, Flow Cloud)
-
-These providers (image_mode "gemini_paid", "flow", "flow_cloud") are paid, high-quality models. They follow a plain description well and draw clean anatomy, objects and styles by themselves, so the weak-model render failure guards, the AUDIT, the count lines, the foreground lines and the banned-word lists of `rules_qwen_modal.md` and `rules_cloudflare.md` do NOT apply to them and must not be used to build a paid package.
-
-How to write a paid prompt:
-
-1. Describe in natural prose what the picture shows: who or what is there, what is happening, where, in what light and mood, as a director would brief an artist. Keep the fields (framing, characters, action, setting, light, mood; the renderer merges them into one text), one clear subject and action per picture.
-2. Keep the chosen art style sentence (ONE ART STYLE) in image_defaults.style, the Indian audience choice, a light that fits each picture, a varied shot size, positive words only (all above).
-3. CONSISTENCY still matters, because these models have no memory between pictures: paste each returning character's, place's and object's look in the same words in every picture where it returns (age, build, face, hair, clothes and colors), including pictures that land in different sheets or batches.
-4. Length is a guideline, not a puzzle: about 500 to 1400 characters per scene; never pad and never trim a returning look to fit.
-5. The sheets, panels and grid system exist ONLY for image_mode "gemini_paid" (see `rules_gemini_paid.md`); Flow Laptop and Flow Cloud make one picture per prompt and have no grid.
-6. Paid checks before pushing: every beat has its picture; each picture shows the real meaning of its line (MEANING FIRST); the style sentence is word for word; returning looks are in the same words; people and places are Indian; the light and shot change from picture to picture; no real people, brands, nudity or gore; and the provider file's own checks are done.
-
-## SCRIPT QUEUE (Speak app)
-
-The intake (`reel_intake/run_intake.py`) saves every scraped script as `reels/queue/<id>.json` with the fields id, status (pending | made), title, created_at and transcript; `_seen.json` is bookkeeping, never a script. 'The latest script' = the pending file with the newest created_at (read the files, do not guess from the names). The transcript starts with 'Speaker 1:' (drop that label) and is used word for word, English words written in Devanagari, cut into scenes by SCENE PLANNING. After the package push mark the script made: update that file's status to made in a commit 'reel queue: mark <first 8 characters of the id> as made [skip ci]' and change nothing else in the file. For many scripts at once see `jobs/batch/README.md`.
-
-## IMAGE MODE: WHO MAKES THE PICTURES
-
-Write "image_mode" in every package. The value picks who makes the pictures FIRST, and every picture that maker did not make (failed, blocked, missing) falls down a fallback chain, so a video never loses a picture.
-
-- NO DEFAULT: the value is the provider the user chose in the first command, or answered when asked (PROVIDER CHOICE above). Never write a value the user did not choose.
-- "qwen": the own serverless Qwen-Image-2512 model on Modal (rules in `rules_qwen_modal.md`).
-- "gemini_paid": the Gemini paid API pictures (rules in `rules_gemini_paid.md`).
-- "cloudflare": Cloudflare or the free providers (Cloudflare, pollinations and hfspace are one group with one rule file, `rules_cloudflare.md`).
-- "flow" (Google Flow on the home laptop, called Flow Laptop) or "flow_cloud" (Google Flow in a browser on a GitHub VM, called Flow Cloud): when the user asks for Google Flow pictures, and then ask or say which of the two.
-- The mode is only this package key: no repository variable changes the mode or the provider order any more (FLOW_IMAGES, FLOW_RUNNER and SHORTS_IMAGE_ORDER were removed). A missing or unknown value makes the code fall back to qwen, so never leave the key out: always write the value the user chose. Spellings that also work are listed at the top of `pipeline/image_mode.py` and `pipeline/gemini_grid.py`.
-- The environment variable IMAGE_MODE, when set, wins over the package key.
-
-The provider files: `rules_qwen_modal.md` (weak model, with its picture rules and guards), `rules_cloudflare.md` (Cloudflare and the free providers, weak models, with their picture rules and guards), `rules_gemini_paid.md`, `rules_flow_laptop.md` and `rules_flow_cloud.md` (paid models, plain prompts).
-
-Naming: the Gemini paid API (API requests with GEMINI_PAID_API_KEY) is NOT Google Flow (an app). Never call one by the name of the other, in a reply, a log or a rule.
+The models draw writing very well, so a signboard, banner, book page, phone screen or letter WOULD show text: write such an object only as 'a signboard with simple scribbled lines' and never ask for words, letters, numbers or logos (the renderer adds the captions). The guard about words that imply writing is in the provider file.
 
 ## BUILD AND PUSH
 
-1. Build the whole package in chat, run the provider file's own checks on every scene (for Qwen, Cloudflare and the free providers the AUDIT of that file; for the paid providers the paid checks above), then write it into `jobs/package.json` in ONE push of the whole file, with the `_instructions` key copied word for word at the top (the story fields are the only new part).
-2. Set image_mode first, to the provider the user chose (PROVIDER CHOICE).
+1. Build the whole package in chat, run the AUDIT of `rules_cloudflare.md` on every scene, then write it into `jobs/package.json` in ONE push of the whole file, with the `_instructions` key copied word for word at the top (the story fields are the only new part).
+2. Write "image_mode": "cloudflare" in the package (informational; the workflow always uses Cloudflare).
 3. Pushing this file starts a render and posts to Buffer; once the package is created and has passed its checks, commit it right away to start the run without waiting for approval.
 4. Keep the _rerun key as it is. The file holds only _rerun, the `_instructions` key and the one current story; a new package replaces the previous story completely.
 5. A commit that only changes the `_instructions` key or the rule files (no new story) carries [skip ci] in its message, so it starts no render and no Buffer post.

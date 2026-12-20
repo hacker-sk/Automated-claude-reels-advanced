@@ -4,13 +4,14 @@ Workflow: `.github/workflows/shorts.yml`, entry point: `pipeline/run_shorts.py`.
 
 ## Flow
 
-Scheduled: cron -> topic (`topics.py`) -> Hindi script (`script.py`) -> image prompts (`image_prompts.py`) -> render
-(`render_hindi.py`, same job) -> output check -> Buffer (`buffer.py`) -> topic history -> run summary.
+Package from Claude chat (push `jobs/package.json`) or manual run (GitHub Mobile: Actions > Hindi Shorts > Run workflow):
+check package (`check_package.py`) -> image prompts (`image_prompts.py`, or the package's own) -> Cloudflare images -> Gemini voice +
+word timing -> render with bg, bgm, hook text and captions (`render_hindi.py`, started through `run_hindi.py`) -> output check ->
+Google Drive (`drive_host.py`) -> Buffer (`buffer.py`) -> topic history -> run summary.
 
-Manual (GitHub Mobile): Actions > Hindi Shorts > Run workflow. Fill in an `idea` (script is written for you) or a
-finished `script` (used word for word, only English words are respelled in Devanagari), or leave both empty for an
-automatic topic. Optional: `script_mode` (auto/truth/story, automatic topics only) and `art_style`
-(painterly default, sepia, night, golden). There is no preview or approval step: the video is rendered and scheduled on Buffer.
+Manual runs: fill in an `idea` (script is written for you) or a finished `script` (used word for word, English words respelled in
+Devanagari), or leave both empty for an automatic topic (`topics.py` -> `script.py`). Optional: `script_mode` (auto/truth/story) and
+`art_style`. There is no preview or approval step: the video is rendered and posted on Buffer.
 
 ## Files
 
@@ -20,18 +21,19 @@ automatic topic. Optional: `script_mode` (auto/truth/story, automatic topics onl
 - `gemini.py`: Gemini client with the original model fallback order and API key rotation.
 - `buffer.py`: schedules on YouTube and Instagram (required) and Facebook (best effort).
 - `run_shorts.py`: runs all steps, starts the renderer, validates `output/video.mp4` and `output/result.json`.
-
-## Schedule
-
-Cron runs at 10:00, 13:30, 17:00 and 20:30 IST (04:30, 08:00, 11:30, 15:00 UTC). Scheduled runs only start when the
-repository variable `SHORTS_SCHEDULE_ENABLED` is `true`. Manual runs always work.
+- `image_fields.py`, `ref_binding.py`: how scene image fields become the Cloudflare FLUX.2 klein text and reference images.
+- `voice_patch.py`, `align_forced.py`: Gemini voice text and forced-alignment word timing for the captions.
+- `look_patch.py`, `thumb_frame.py`: black or random artwork background, caption look, bgm only on request, optional thumbnail end frame.
+- `package.py`, `check_package.py`: package format and the Devanagari narration check.
+- `drive_host.py`: puts the finished video on Google Drive (public link for Buffer).
+- `sync_music.py`, `analyze_music.py`: download and measure the bgm songs in `music_hindi/` (workflow `sync_music.yml`).
 
 ## Secrets and variables
 
 - Secrets: `GEMINI_API_KEY` (+ `_2`..`_6`), `HF_TOKEN` (+ `_2`..`_6`), `ELEVENLABS_API_KEY`, `FISH_API_KEY`,
-  `CF_ACCOUNT_ID` / `CF_API_TOKEN` (+ `_2`..`_6`), `COLAB_URL`, `COLAB_URL_SOURCE`, `COLAB_TOKEN`, `BUFFER_TOKEN`.
+  `CF_ACCOUNT_ID` / `CF_API_TOKEN` (+ `_2`..`_6`), `BUFFER_TOKEN`, `RCLONE_CONF` (Google Drive hosting).
 - Variables: `BUFFER_YOUTUBE_CHANNEL_ID`, `BUFFER_INSTAGRAM_CHANNEL_ID`, optional `BUFFER_FACEBOOK_CHANNEL_ID`,
-  optional `IMAGE_PROVIDER_ORDER` (for example `cloudflare,hfspace,pollinations`; passed to the renderer as `HINDI_IMAGE_ORDER`).
+  optional `DRIVE_FOLDER`. The image order is set in `shorts.yml` (`cloudflare,pollinations,hfspace`).
   The Buffer channel ids may also be stored as secrets of the same name.
 
 ## State and concurrency
@@ -48,4 +50,4 @@ failed but the topic is still recorded so it is not reused. A copy of every rend
 
 ## Not part of this pipeline
 
-Landscape rendering, YouTube API publishing, Vertex AI and Telegram.
+Landscape rendering, Flow, Gemini paid grids, Qwen/Modal, queues, schedules and the Speak-app intake (all removed).

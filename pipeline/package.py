@@ -107,7 +107,7 @@ import json
 
 from . import image_fields, script
 
-MAX_PROMPT = 8000   # safety ceiling only (a runaway older prompt); not a style limit. Keep in step with the cut in pipeline/nvidia_image.py
+MAX_PROMPT = 8000   # safety ceiling only (a runaway older prompt); not a style limit
 IMAGE_MAX = image_fields.CF_PROMPT_MAX   # 2000: the merged image fields of one scene must fit this, nothing is cut for a package written with fields
 MUSIC_MOODS = ('motivational', 'emotional', 'neutral')
 _TRUE = ('1', 'true', 'yes', 'y', 'on')

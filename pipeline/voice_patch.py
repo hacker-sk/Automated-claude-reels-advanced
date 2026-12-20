@@ -2,15 +2,13 @@
 
 The voice is the Gemini prebuilt voice Puck (VOICE_NAME). DESC is the voice description; it is always sent in front of the delivery style,
 and the delivery style is written for every script and travels in the payload as "voice_style" (see pipeline/package.py). When a script
-brings no style, the default STYLE is used. voice_payload() builds the voice part of the render job, and it is used in BOTH places where the
-voiceover is made: the prepare job (pipeline/flow_images.py) and the make job (run_shorts.py -> render job file -> render_hindi), so the same
-voice and style come out wherever it is made. When prepare made the voice, the make job reuses that file and its word timing (render_hindi_flow.py).
+brings no style, the default STYLE is used. voice_payload() builds the voice part of the render job, and it is used where the
+voiceover is made (run_shorts.py -> render job file -> render_hindi).
 
 apply_voice() still installs DESC as render_hindi's designed-voice text, but the designed voice is no longer used (gemini_voice is Puck).
 
-apply_forced_alignment() is used by the make job only: when the make job has to time the words itself (no prepare data, hash mismatch,
-or saved timing that does not fit), it tries FORCED alignment of the known script first (pipeline/align_forced.py), then the older
-WhisperX transcription timing. Prepare already does forced alignment first by itself, so it does not use this patch.
+apply_forced_alignment(): the render job times the words itself, so it tries FORCED alignment of the known script first
+(pipeline/align_forced.py), then the older WhisperX transcription timing.
 """
 
 NAME = 'Deep warm Hindi baritone narrator v4'     # the old designed voice, unused now

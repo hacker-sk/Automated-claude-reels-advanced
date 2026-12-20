@@ -4,8 +4,7 @@
   python pipeline/check_package.py [--fix] <package.json>
 
 Why: the make job rejects a package whose narration has Latin letters ("scene N narration has Latin letters"). That used to show up only
-after the ~90 minute Flow picture job had finished, and the pictures were lost. Now the Shorts Queue runs this before it starts a package,
-and the prepare job runs it first thing, so a bad package fails in seconds.
+after the pictures were already made. Now the Shorts workflow runs this first thing, so a bad package fails in seconds.
 
 --fix replaces the words listed in LOANWORDS (case-insensitive, whole words) inside the narration only, then re-checks. Words that are not
 in the list stay as they are and are reported, so nothing is guessed. The file is only rewritten when the fix removed every Latin letter.

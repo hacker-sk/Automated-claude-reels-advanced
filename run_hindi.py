@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 """Starts the Hindi renderer with the mood based music picker (music_picker.py), the Unicode caption fonts (hindi_fonts.py) and the look patch installed.
 
-Used by render_hindi.yml (n8n runs) and by pipeline/run_shorts.py (Hindi Shorts / chat packages).
-RENDER_TARGET (optional) is the renderer to run: render_hindi.py (default) or render_hindi_flow.py.
+Used by pipeline/run_shorts.py (Hindi Shorts / chat packages).
 The voice (Gemini prebuilt Iapetus + description + the delivery style of the script) comes from the payload (gemini_voice, gemini_style); the
-same voice text is built by pipeline/voice_patch.py for prepare (pipeline/flow_images.py) and for this job, so the voice is the same whichever
-job makes it. Forced-alignment-first word timing is installed from there too.
+voice text is built by pipeline/voice_patch.py. Forced-alignment-first word timing is installed from there too.
 pipeline/look_patch.py switches the look and sound by payload: black background unless random_bg, small captions under the square, no music unless bgm.
 pipeline/thumb_frame.py adds the thumbnail (THUMB_DIR) as a 0.3 second silent last frame right before the upload and writes its position for Buffer.
-pipeline/nvidia_image.py adds the 'nvidia' image provider (FLUX 3 Image Klein); it is used when HINDI_IMAGE_ORDER names it.
-pipeline/qwen_modal.py adds the 'qwenmodal' image provider (Qwen-Image-2512 on the own Modal API); it is used when HINDI_IMAGE_ORDER names it.
 pipeline/image_fields.py feeds every image model the scene's image fields in the form it takes (plain text: the fields merged into one text;
 separate fields: sent as they are) and makes the 'cloudflare' provider use FLUX.2 [klein] 4B (CF_IMAGE_MODEL).
 """
 import os
-import runpy
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,23 +39,8 @@ if __name__ == '__main__':
     except Exception as e:  # noqa
         print('[run_hindi] thumbnail end frame not installed, the video gets no end frame: ' + str(e)[:200], flush=True)
     try:
-        from pipeline import nvidia_image
-        nvidia_image.install(rh)                  # 'nvidia' image provider (FLUX 3 Image Klein), used when the image order names it
-    except Exception as e:  # noqa
-        print('[run_hindi] NVIDIA image provider not installed, the other providers make the images: ' + str(e)[:200], flush=True)
-    try:
-        from pipeline import qwen_modal
-        qwen_modal.install(rh)                    # 'qwenmodal' image provider (Qwen-Image-2512 on Modal), used when the image order names it
-    except Exception as e:  # noqa
-        print('[run_hindi] Qwen Modal image provider not installed, the other providers make the images: ' + str(e)[:200], flush=True)
-    try:
         from pipeline import image_fields
         image_fields.install(rh)                  # image fields per model (text or separate fields); Cloudflare = FLUX.2 [klein] 4B
     except Exception as e:  # noqa
         print('[run_hindi] image fields not installed, the old Cloudflare model and single prompts are used: ' + str(e)[:200], flush=True)
-    target = os.environ.get('RENDER_TARGET', '').strip()
-    if target and os.path.basename(target) != 'render_hindi.py':
-        # render_hindi_flow.py imports render_hindi, which is the module patched above
-        runpy.run_path(target, run_name='__main__')
-    else:
-        rh.main()
+    rh.main()

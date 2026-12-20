@@ -1,19 +1,17 @@
-# Provider: Cloudflare and the free providers (image_mode "cloudflare")
+# Image provider: Cloudflare and the free fallbacks (image_mode "cloudflare")
 
 Read `rules_common.md` first (every package, including PICTURES FOR EVERY PROVIDER). This file covers Cloudflare FLUX.2 klein AND the free providers pollinations and hfspace together, because they are one group: small free or open-weight models that cannot hold style, counts or anatomy by themselves. The full picture writing rules and render failure guards for such models are in this file; there is no separate pictures file and no separate free-providers file.
 
-Use image_mode "cloudflare" ONLY when the user asks for Cloudflare or for the free providers (spellings that also work: cf, klein, flux; "free" and "free providers" mean the same mode). Chain for this mode: Cloudflare, then pollinations, then hfspace (Qwen is not used). The fields are sent exactly as written (only the 'cf' key is removed).
+Cloudflare is the only image provider of this repo (image_mode "cloudflare"). Chain: Cloudflare, then pollinations, then hfspace. The fields are sent exactly as written.
 
 ## THE FREE PROVIDERS (pollinations and hfspace)
 
-- They have no image_mode of their own and no writing rules of their own: they get the same text as Cloudflare and follow the rules of this file. When the user says "cloudflare" or "free providers" or "cf and free", this whole file is meant.
-- They are the LAST links of every provider chain and make a picture only when the providers before them failed for it: qwen, flow and flow_cloud go Qwen, then Cloudflare, then pollinations, then hfspace; cloudflare goes Cloudflare, then pollinations, then hfspace; gemini_paid has no fallback at all (a failed sheet is retried once, then the run fails; see `rules_gemini_paid.md`).
-- The provider order is set by the image_mode of the package (`pipeline/image_mode.py`, PROVIDER_ORDER); no repository variable changes it. The environment variable IMAGE_MODE, when set, wins over the package key.
-- The text is sent as written in qwen and cloudflare modes, molded in the two Flow modes (see `rules_flow_laptop.md`), and trimmed to Cloudflare's 2000 character limit before the free providers (see below).
+- They have no writing rules of their own: they get the same text as Cloudflare and follow the rules of this file. When the user says "cloudflare" or "free providers" or "cf and free", this whole file is meant.
+- They are the LAST links of the chain and make a picture only when Cloudflare failed for it: Cloudflare, then pollinations, then hfspace.
+- The provider order is set in `.github/workflows/shorts.yml` (IMAGE_PROVIDER_ORDER); the renderer appends pollinations when it is missing.
+- The text is sent as written, and trimmed to Cloudflare's 2000 character limit before the free providers (see below).
 - Because a free provider can end up making a picture, keep what must never be lost (the figures, the body, the pose, the face, the main action) in framing, characters and action, and the supporting scenery in setting, light and mood (the fallback trimming drops mood first, then shortens setting and light), and keep a scene inside 2000 characters.
 - In the make log, a line from pollinations or hfspace for a scene means every provider before it failed for that scene; say so when grading a run. No prompt formats of these two providers are documented beyond this; if the user wants rules for them, they have to be written from a graded run.
-
-Cloudflare is also the first fallback when Qwen or a Flow setup fails for a picture; then the text is trimmed or molded automatically (see `rules_qwen_modal.md`, FALLBACK TRIMMING, and `rules_flow_laptop.md`, the molder).
 
 The Cloudflare behaviour rules below come from the Cloudflare mode rules of `jobs/package.json` as of 2026-12-09 (git commit 17fe49a, when Cloudflare was the main provider), without the lists of graded runs and scene numbers. The picture look is the saved art style of `rules_common.md` (ONE ART STYLE) and the guards below.
 
@@ -200,4 +198,3 @@ The artifacts run-debug-sheets and run-debug-scenes hold every sheet and scene p
 ## OPEN POINTS (ask the user once, then write the answer here)
 
 1. KEYS: the reference system above is only needed when the user wants Cloudflare pictures with references.
-2. The bulk reel README (`jobs/batch/README.md`) says batch packages use image_mode "cloudflare" while also describing Qwen on Modal first and the Qwen modes. Confirm which provider batch packages should use.
