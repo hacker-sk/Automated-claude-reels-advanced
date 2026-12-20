@@ -17,6 +17,7 @@
 // Safety: a report never stops or slows the engine by more than ~20 s, any failure inside it is only a warning, and the page address is cut to
 // host + path, e-mail addresses and long tokens are removed from the page text. Each edit of run_flow_direct.js is applied on its own and only when its
 // anchor is found exactly once; the lines flow_guard.js and direct_wait_fix.js depend on are not touched.
+// 2026-12-19: the anchor of the last edit follows run_flow_direct.js (the crash handler is async now: it writes the ledger verdict after this report).
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -72,7 +73,7 @@ const ADVICE = {
     "Check the screenshot: a disabled send button, a modal on top, or a Flow error banner are the usual reasons.",
   ],
   "SCENE WITHOUT IMAGE": [
-    "Flow gave no usable picture for this scene after two tries (failed, timed out, or the picture was rejected for the wrong ratio / too small / a repeat).",
+    "Flow gave no usable picture for this scene after two tries (failed, timed out, or the picture was rejected: a repeat of a saved picture, a picture that belongs to another prompt, or - for the long video - the wrong ratio / too small).",
     "'candidates' lists what was seen. Rejected pictures are in the flow-debug artifact (downloads/rejected). The make job makes this scene with the other image providers.",
   ],
   "UNEXPECTED ERROR": [
@@ -240,7 +241,7 @@ const PATCHES = [
   },
   {
     name: "report the fatal error that ends a batch",
-    from: "main().catch((e) => {\n  console.error(e.message || e);",
+    from: "main().catch(async (e) => {\n  console.error(e.message || e);",
     to: "main().catch(async (e) => {\n  console.error(e.message || e);\n  try { await globalThis.__flowFatal(e, { page: FLOW, images_saved: kept.length, prompts_total: prompts.length }); } catch (_) {}"
   }
 ];
