@@ -8,6 +8,8 @@
 //   2. Makes sure that Library is OPEN (the prompt bar belongs to it, so every picture is saved inside it and not under "All media"). When it is
 //      not open it is clicked open and checked again.
 //   3. When the Library cannot be found or cannot be opened, the batch STOPS with a loud error before any prompt is typed (nothing is wasted).
+// Return value: "reused" or "created" ONLY when the Library is confirmed open; "reused-unconfirmed" / "created-unconfirmed" when the sidebar could
+// not tell (run_flow_direct.js then does not accept pictures of another shape, because other pictures may be on the page); "off" when switched off.
 // Why (run of 2026-12-19): the fresh-Library step only ran from a page.goto hook; it did not fire, the batch typed into an old project among old
 // landscape images and every picture was rejected. FLOW_LIBRARY_GUARD=off switches this guard off.
 "use strict";
@@ -138,10 +140,10 @@ async function ensureRunLibrary(page, h) {
     open = ok ? true : isOpen(await rowState(page, name));
   }
   if (open === false) await fail(page, "the Library " + name + " exists but could not be opened, so the pictures would land under All media among old images.");
-  if (open === null) console.log("::warning::Library guard: could not read from the sidebar whether " + name + " is open (the sidebar look may have changed) - going on");
+  if (open === null) console.log("::warning::Library guard: could not read from the sidebar whether " + name + " is open (the sidebar look may have changed) - going on; pictures of another shape will not be accepted in this batch");
 
   console.log("Library guard: package key " + inf.key + " (" + inf.source + ") | library " + name + " | " + how + " | open: " + (open === true ? "yes" : "unknown"));
-  return how;
+  return open === true ? how : how + "-unconfirmed";
 }
 
 module.exports = { ensureRunLibrary, hasRunLibrary };
