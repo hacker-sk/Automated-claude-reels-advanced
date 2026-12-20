@@ -11,8 +11,9 @@
 //   image id   S<scene>-A<attempt>-C<candidate>-<8 hex of the picture's SHA-256>, e.g. S007-A1-C2-3f9a1c2b
 //              (candidate = which picture of that attempt; the picture's own hash is part of the id)
 // Events: prompt | attempt | result (done / rejected / failed / timeout / blocked / recovered / error) | candidate (every picture captured, with
-// size, verdict chosen / rejected + reason, and file) | grid (every picture that appeared on the Flow page, with its position in the page and its
-// address) | saved (the file in downloads/final and long_images, checked after writing) | recovery | block_recovery_start / _end | note.
+// size, tier, verdict chosen / rejected + reason, and file) | grid (every picture that appeared on the Flow page, with its position in the page,
+// its address and the hash of its bytes: sha8) | saved (the file in downloads/final and long_images, checked after writing) | recovery |
+// block_recovery_start / _end | note.
 // Verdict of a scene at the end of a batch (reconcile):
 //   SAVED                  a picture is saved under the scene's name (and in the cache for the video)
 //   CREATED BUT NOT USED   Flow made a picture (captured or seen on the page) but no file was saved for it - a loud ::error:: with the ids
@@ -22,20 +23,21 @@
 //
 // Cross-run link (2026-12-19): a run that was cancelled and is started again with the SAME package (same package key, see package_key.js)
 // reads the history of the earlier run(s) of that package (prior()). A scene whose last earlier attempt was cut off / timed out / failed / was rejected
-// and that has pictures on the page of the reused Library is NOT sent again first: those pictures are fetched again and saved (run_flow_direct.js,
-// recoverFromEarlierRun). The history is kept on the laptop (long_debug/) and, when RCLONE_CONF is set, copied to Google Drive
+// and that has pictures on the page of the reused Library is NOT sent again first: those pictures are found again and saved (run_flow_direct.js,
+// recoverFromEarlierRun) - by the HASH of the picture on the reopened Library page (sha8 of every grid row), or by the stored address.
+// The history is kept on the laptop (long_debug/) and, when RCLONE_CONF is set, copied to Google Drive
 // (<DRIVE_FOLDER or FlowBatch>/ledger-<package key>/run-<id>.jsonl) and restored from there at the start (restoreHistory / pushHistory).
 // The link only works when the package key comes from the package (see package_key.js: automatic for the long landscape job and the shorts).
 // "Batch" = one load of run_flow_direct.js. The Camoufox host keeps this module loaded for every batch of a pass, so a new batch is recognised by
 // the first prompt (prompt number 1) and gets its own id (PROC): what an EARLIER batch of the same host saw counts as "earlier" for a retry.
-// The history is backed up to Drive at most every 20 s after a result (pushHistory) and always at the end of a batch (reconcile), so a crash or
-// a cancel loses at most the last few seconds.
+// The history is backed up to Drive at most every 20 s after a result (pushHistory, NOT blocking: rclone runs as a separate process) and always at
+// the end of a batch (reconcile, waits for it), so a crash or a cancel loses at most the last few seconds.
 "use strict";
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 
 const DIR = path.join(__dirname, "long_debug");
 const JSONL = path.join(DIR, "image_ledger.jsonl");
@@ -67,7 +69,7 @@ const prompt = (scene, no, text) => {
 const attempt = (scene, no, n) => write("attempt", { scene, prompt_no: no, attempt: n });
 const result = (scene, no, n, res, extra) => {
   const row = write("result", Object.assign({ scene, prompt_no: no, attempt: n, result: res }, extra || {}));
-  pushHistory(); // throttled: a crash or a cancel right after loses almost nothing
+  pushHistory(); // throttled and not blocking: a crash or a cancel right after loses almost nothing
   return row;
 };
 const candidate = (scene, d) => write("candidate", Object.assign({ scene }, d));
@@ -79,21 +81,49 @@ const event = (scene, name, d) => write(name, Object.assign({ scene }, d || {}))
 // ---- cross-run link ----
 const canLink = () => !!PKG && PKG_SOURCE === "package";
 
-// Runs rclone against the Drive of the run (best effort, never throws, never prints the config).
+// rclone against the Drive of the run (best effort, never throws, never prints the config).
 let rcloneBad = "";
-function rclone(args) {
-  if (rcloneBad) return { ok: false, why: rcloneBad };
+let rcloneChecked = false;
+// Returns { cf } (a temporary config file) or { why } when rclone cannot be used.
+function rcloneSetup() {
+  if (rcloneBad) return { why: rcloneBad };
   const conf = (process.env.RCLONE_CONF || "").trim();
-  if (!conf) return { ok: false, why: "RCLONE_CONF is not set" };
-  try { if (spawnSync("rclone", ["version"], { stdio: "ignore" }).status !== 0) { rcloneBad = "rclone not found"; return { ok: false, why: rcloneBad }; } }
-  catch (e) { rcloneBad = "rclone not found"; return { ok: false, why: rcloneBad }; }
-  const cf = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "rclone-ledger-" + process.pid + ".conf");
+  if (!conf) return { why: "RCLONE_CONF is not set" };
+  if (!rcloneChecked) {
+    rcloneChecked = true;
+    try { if (spawnSync("rclone", ["version"], { stdio: "ignore", timeout: 15000 }).status !== 0) rcloneBad = "rclone not found"; }
+    catch (e) { rcloneBad = "rclone not found"; }
+    if (rcloneBad) return { why: rcloneBad };
+  }
+  const cf = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "rclone-ledger-" + process.pid + "-" + Date.now().toString(36) + ".conf");
+  try { fs.writeFileSync(cf, conf, { mode: 0o600 }); return { cf }; } catch (e) { return { why: String(e && e.message).slice(0, 100) }; }
+}
+const dropConf = (cf) => { try { fs.rmSync(cf, { force: true }); } catch (e) {} };
+// blocking (start of a run, end of a batch)
+function rclone(args) {
+  const s = rcloneSetup();
+  if (!s.cf) return { ok: false, why: s.why };
   try {
-    fs.writeFileSync(cf, conf, { mode: 0o600 });
-    const r = spawnSync("rclone", args.concat(["--config", cf, "--retries", "2"]), { stdio: "ignore", timeout: 45000 });
+    const r = spawnSync("rclone", args.concat(["--config", s.cf, "--retries", "2"]), { stdio: "ignore", timeout: 45000 });
     return { ok: r.status === 0, why: "exit " + r.status };
   } catch (e) { return { ok: false, why: String(e && e.message).slice(0, 100) }; }
-  finally { try { fs.rmSync(cf, { force: true }); } catch (e) {} }
+  finally { dropConf(s.cf); }
+}
+// not blocking (after every result): the Flow run never waits for Google Drive
+let pushing = false;
+function rcloneAsync(args, done) {
+  const s = rcloneSetup();
+  if (!s.cf) { done({ ok: false, why: s.why }); return; }
+  let finished = false;
+  const end = (r) => { if (finished) return; finished = true; dropConf(s.cf); pushing = false; done(r); };
+  try {
+    pushing = true;
+    const c = spawn("rclone", args.concat(["--config", s.cf, "--retries", "2"]), { stdio: "ignore" });
+    const timer = setTimeout(() => { try { c.kill(); } catch (e) {} end({ ok: false, why: "timeout" }); }, 45000);
+    if (timer.unref) timer.unref();
+    c.on("close", (code) => { clearTimeout(timer); end({ ok: code === 0, why: "exit " + code }); });
+    c.on("error", (e) => { clearTimeout(timer); end({ ok: false, why: String(e && e.message).slice(0, 100) }); });
+  } catch (e) { end({ ok: false, why: String(e && e.message).slice(0, 100) }); }
 }
 const driveDir = () => "gdrive:" + DRIVE_FOLDER + "/ledger-" + PKG;
 let restored = false;
@@ -105,20 +135,28 @@ function restoreHistory() {
   const r = rclone(["copy", driveDir(), PRIOR_DIR, "--ignore-existing"]);
   console.log("Image ledger: earlier history of package " + PKG + " from Google Drive: " + (r.ok ? "restored" : "not restored (" + r.why + ") - the laptop's own long_debug/ is still used"));
 }
-// Backup of this run's ledger to Drive. Without force it runs at most every 20 s; reconcile (end of a batch) forces it.
+// Backup of this run's ledger to Drive. Without force it runs at most every 20 s and in the background; with force (end of a batch, a crash) it
+// waits for rclone, but not when a forced copy was made in the last 5 seconds.
 let lastPush = 0;
 let pushWarned = false;
+const pushDone = (r) => { if (!r.ok && !/not set/.test(r.why) && !pushWarned) { pushWarned = true; console.log("::warning::Image ledger: the history could not be copied to Google Drive (" + r.why + ")"); } };
 function pushHistory(force) {
   if (!canLink()) return;
-  if (!force && Date.now() - lastPush < 20000) return;
+  const dest = driveDir() + "/run-" + RUN + ".jsonl";
+  if (!force) {
+    if (pushing || Date.now() - lastPush < 20000) return;
+    lastPush = Date.now();
+    rcloneAsync(["copyto", JSONL, dest], pushDone);
+    return;
+  }
+  if (Date.now() - lastPush < 5000 && !pushing) return;
   lastPush = Date.now();
-  const r = rclone(["copyto", JSONL, driveDir() + "/run-" + RUN + ".jsonl"]);
-  if (!r.ok && !/not set/.test(r.why) && !pushWarned) { pushWarned = true; console.log("::warning::Image ledger: the history could not be copied to Google Drive (" + r.why + ")"); }
+  pushDone(rclone(["copyto", JSONL, dest]));
 }
 
 // What the EARLIER batches and runs of this package left behind, per scene. Only scenes with NO saved picture and whose last attempt gave
 // nothing usable (cut off by a cancel = no result, or timeout / failed / rejected / error) and that have pictures on the page are returned:
-//   Map scene -> { prompt_id, run, attempt, result, pics: [{ src, w, h }] }
+//   Map scene -> { prompt_id, run, attempt, result, pics: [{ src, w, h, sha8 }] }
 function prior() {
   const out = new Map();
   if (!canLink()) return out;
@@ -148,7 +186,7 @@ function prior() {
       else if (r.ev === "saved") s.saved = true;
       else if (r.ev === "attempt") att();
       else if (r.ev === "result") { const x = att(); x.result = r.result; if (r.result === "recovered") s.saved = true; }
-      else if (r.ev === "grid" && r.src) att().pics.set(r.src, { src: r.src, w: r.w || 0, h: r.h || 0 });
+      else if (r.ev === "grid" && (r.src || r.sha8)) att().pics.set(r.sha8 || r.src, { src: r.src || "", w: r.w || 0, h: r.h || 0, sha8: r.sha8 || "" });
     }
   }
   for (const [scene, s] of S) {
@@ -210,7 +248,7 @@ function reconcile(plan, opt) {
     const st = statusOf(s, have);
     counts[counts[st] !== undefined ? st : "other"]++;
     let tail = "";
-    if (st === "SAVED") tail = (p.file ? "final/" + p.file : "already in the cache") + (s && s.saved ? " | image " + s.saved.id + " " + (s.saved.w ? s.saved.w + "x" + s.saved.h : "") : "");
+    if (st === "SAVED") tail = (p.file ? "final/" + p.file : "already in the cache") + (s && s.saved ? " | image " + s.saved.id + " " + (s.saved.w ? s.saved.w + "x" + s.saved.h : "") + (s.saved.tier && s.saved.tier < 3 ? " (kept as it is: " + (s.saved.tier === 2 ? "small" : "another shape") + ")" : "") : "");
     else if (s) tail = "attempts " + s.attempts + " | results " + (s.results.join(",") || "-") + " | pictures seen: network/page " + s.cands.length + "/" + s.grid.length;
     console.log("LEDGER scene " + pad(p.scene, 3) + " | prompt " + p.prompt_no + (s && s.prompt_id ? " (id " + s.prompt_id + ")" : "") + " | " + st + (tail ? " | " + tail : ""));
     if (st === "CREATED BUT NOT USED") {
