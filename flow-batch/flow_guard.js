@@ -6,6 +6,7 @@
 //   3. Long video: every image is saved to long_images/ at once, so a cancelled run does not lose it.
 //   4. Long video: a real block stays a block when the network also dropped during the session.
 // Loaded by one require; child node processes get it through NODE_OPTIONS.
+// 2026-12-19: the anchor of edit 2 follows run_flow_direct.js (onResponse now keeps the full address in a variable called full).
 const fs = require("fs");
 const path = require("path");
 const Module = require("module");
@@ -42,7 +43,7 @@ const PH = "/\\/perlin\\.png|^https:\\/\\/www\\.gstatic\\.com\\//i";
 const TARGETS = {
   "run_flow_direct.js": [
     ["async function main() {\n", "async function main() {\n  if (" + G + ".stopped()) { console.log(\"::error::Run already stopped after repeated blocks - Flow is not opened\"); process.exit(1); }\n"],
-    ["const key = normUrl(r.url());", "if (" + PH + ".test(r.url())) return;\n      const key = normUrl(r.url());"],
+    ["const key = normUrl(full);", "if (" + PH + ".test(full)) return;\n      const key = normUrl(full);"],
     ["for (const x of imgs.slice(0, 4)) {", "for (const x of imgs.filter((y) => !" + PH + ".test(y.src)).slice(0, 4)) {"],
     ["return \"blocked\"; // cur stays set", G + ".hit();\n      return \"blocked\"; // cur stays set"],
     ["while (blockRetriesUsed < BLOCK_RETRIES) {", "while (blockRetriesUsed < BLOCK_RETRIES && !" + G + ".stopped()) {"],
