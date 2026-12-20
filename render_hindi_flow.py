@@ -11,6 +11,11 @@ run_shorts.py starts this instead of render_hindi.py (RENDER_SCRIPT). It
      normal providers (HINDI_IMAGE_ORDER).
 render_hindi.py itself is unchanged. Any Flow problem just means the normal providers make the images.
 One log line starts with 'VOICE CASE:' and says which case happened: reused, regenerated (and why) or hash mismatch.
+
+2026-12-19: a Flow image is used whatever its shape or size. The usual Flow shapes (3:4 as asked in the package, 1:1) go through the renderer
+exactly as before. Any OTHER shape (16:9, 9:16, 4:3 ...) is no longer cropped to a square (that cut away most of a wide picture): the whole picture
+is shown, centred in the picture window, never stretched, on a blurred copy of itself that fills the rest of the window. Only when the reel
+has its framed picture window (render_hindi_overlay layout); the old full-screen layout already centres other shapes on a blurred copy.
 """
 import json
 import os
@@ -22,7 +27,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import render_hindi as rh  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageFilter  # noqa: E402
+
+# width / height of the pictures the renderer already handles well: 3:4 (the Flow aspect of the package) and 1:1
+USUAL_RATIOS = ((0.66, 0.84), (0.92, 1.08))
 
 
 def log(*a):
@@ -142,6 +150,27 @@ def load_flow_map(scenes, fdir):
         return {}
 
 
+def is_usual_shape(im):
+    r = im.width / float(max(1, im.height))
+    return any(lo <= r <= hi for lo, hi in USUAL_RATIOS)
+
+
+def centred_on_square(im, size):
+    """The whole picture, centred on a square canvas: never cropped, never stretched. The rest of the canvas is a darkened, blurred
+    copy of the same picture (the same look the renderer uses for other shapes in the full-screen layout)."""
+    im = im.convert('RGB')
+    bg = im.copy()
+    scale = max(size / float(bg.width), size / float(bg.height))
+    bg = bg.resize((int(bg.width * scale) + 1, int(bg.height * scale) + 1), Image.BILINEAR)
+    left, top = (bg.width - size) // 2, (bg.height - size) // 2
+    bg = bg.crop((left, top, left + size, top + size)).filter(ImageFilter.GaussianBlur(40))
+    bg = Image.blend(bg, Image.new('RGB', bg.size, (0, 0, 0)), 0.35)
+    k = min(size / float(im.width), size / float(im.height))
+    fg = im.resize((max(1, int(round(im.width * k))), max(1, int(round(im.height * k)))), Image.LANCZOS)
+    bg.paste(fg, ((size - fg.width) // 2, (size - fg.height) // 2))
+    return bg
+
+
 def install(flow_map):
     original = rh.generate_image
 
@@ -151,8 +180,18 @@ def install(flow_map):
             try:
                 im = Image.open(path)
                 im.load()
-                rh.log('image ' + str(idx + 1) + ': ok via flow (' + os.path.basename(path) + ')')
-                return im.convert('RGB'), 'flow'
+                im = im.convert('RGB')
+                shape = ''
+                try:
+                    framed = bool(rh.hov.STATE.get('layout'))
+                except Exception:  # noqa
+                    framed = False
+                if framed and not is_usual_shape(im):
+                    # an unusual shape would be cropped to a square by the renderer; show the whole picture, centred, instead
+                    im = centred_on_square(im, int(getattr(rh.hov, 'CANVAS', 1242)))
+                    shape = ', shape ' + str(round(Image.open(path).width / float(Image.open(path).height), 2)) + ' kept whole and centred'
+                rh.log('image ' + str(idx + 1) + ': ok via flow (' + os.path.basename(path) + shape + ')')
+                return im, 'flow'
             except Exception as e:  # noqa
                 rh.log('image ' + str(idx + 1) + ': Flow image unreadable (' + str(e)[:100] + '), using the normal providers')
         return original(idx, prompt, compact, order)
