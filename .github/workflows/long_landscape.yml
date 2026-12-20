@@ -298,7 +298,7 @@ jobs:
           npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund camoufox-js
           sudo -E env "PATH=$PATH" npx playwright install-deps firefox
-          npx camoufox-js fetch
+          bash camoufox_fetch.sh
           sudo apt-get install -y xvfb
 
       - name: Get rclone for the Google Drive hand-off

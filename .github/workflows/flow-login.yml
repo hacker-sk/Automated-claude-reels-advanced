@@ -55,7 +55,7 @@ jobs:
           npm install --no-audit --no-fund
           if [ "${{ inputs.browser || 'camoufox' }}" = "camoufox" ]; then
             npm install --no-save --no-audit --no-fund camoufox-js
-            npx camoufox-js fetch
+            bash camoufox_fetch.sh
           else
             npx playwright install chromium
           fi
