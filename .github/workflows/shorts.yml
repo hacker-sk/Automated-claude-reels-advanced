@@ -684,6 +684,7 @@ jobs:
         working-directory: flow-batch
         env:
           FLOW_BROWSER: ${{ steps.fs.outputs.browser || 'camoufox' }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           npm install --no-audit --no-fund
           sudo apt-get install -y xvfb
@@ -696,7 +697,7 @@ jobs:
             mkdir -p "$HOME"
             npm install --no-save --no-audit --no-fund camoufox-js
             sudo -E env "PATH=$PATH" npx playwright install-deps firefox
-            npx camoufox-js fetch
+            bash camoufox_fetch.sh
           fi
 
       - name: Restore saved Flow Cloud session
@@ -816,7 +817,7 @@ jobs:
       # writes the prompts of the missing scenes; merge puts everything together again. Not after a stop for lost internet or runner.
       - name: Check which scenes are still missing
         id: plan
-        if: always() && steps.fs.outputs.engine != 'extension' && steps.pass1.outputs.flow_aborted != 'true'
+        if: always() && steps.fs.outputs.engine != 'extension' && steps.pass1.outcome != 'skipped' && steps.pass1.outputs.flow_aborted != 'true'
         continue-on-error: true
         working-directory: flow-batch
         run: node shorts_retry.js plan
@@ -908,7 +909,7 @@ jobs:
       # still carries the pictures to the make job.
       - name: Upload the images to Google Drive (and check the copy)
         id: drive
-        if: always()
+        if: always() && steps.sub.outputs.name != ''
         continue-on-error: true
         working-directory: flow-batch
         env:
